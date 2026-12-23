@@ -1,5 +1,5 @@
 /* NG7 KICKBOXING service worker — network-first shell, offline fallback */
-const CACHE = 'ng7-kickboxing-v1';
+const CACHE = 'ng7-kickboxing-v2';
 const ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js',
   'vendor/three.min.js', 'manifest.webmanifest', 'icon.svg',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',

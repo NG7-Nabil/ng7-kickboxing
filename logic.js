@@ -6,12 +6,12 @@
   'use strict';
 
   var MOVES = {
-    jab:      { dmg: 4,  legDmg: 0,  stamina: 5,  startup: 0.09, active: 0.08, recover: 0.22, range: 1.65, height: 'high', push: 0.02, label: 'لكمة يسار' },
+    jab:      { dmg: 4,  legDmg: 0,  stamina: 5,  startup: 0.09, active: 0.08, recover: 0.22, range: 1.62, height: 'high', push: 0.02, label: 'لكمة يسار' },
     cross:    { dmg: 6,  legDmg: 0,  stamina: 7,  startup: 0.13, active: 0.09, recover: 0.30, range: 1.7,  height: 'high', push: 0.04, label: 'لكمة يمين' },
-    lowkick:  { dmg: 3,  legDmg: 11, stamina: 11, startup: 0.20, active: 0.10, recover: 0.42, range: 2.05, height: 'low',  push: 0.03, label: 'ركلة ساق' },
-    bodykick: { dmg: 10, legDmg: 0,  stamina: 15, startup: 0.26, active: 0.11, recover: 0.55, range: 2.2,  height: 'body', push: 0.10, label: 'ركلة جسم' },
-    headkick: { dmg: 17, legDmg: 0,  stamina: 22, startup: 0.38, active: 0.12, recover: 0.85, range: 2.2,  height: 'high', push: 0.12, label: 'ركلة رأس' },
-    teep:     { dmg: 3,  legDmg: 0,  stamina: 9,  startup: 0.16, active: 0.10, recover: 0.38, range: 2.45, height: 'body', push: 0.55, label: 'دفعة قدم' }
+    lowkick:  { dmg: 3,  legDmg: 11, stamina: 11, startup: 0.20, active: 0.10, recover: 0.42, range: 2.0, height: 'low',  push: 0.03, label: 'ركلة ساق' },
+    bodykick: { dmg: 10, legDmg: 0,  stamina: 15, startup: 0.26, active: 0.11, recover: 0.55, range: 2.1,  height: 'body', push: 0.10, label: 'ركلة جسم' },
+    headkick: { dmg: 17, legDmg: 0,  stamina: 22, startup: 0.38, active: 0.12, recover: 0.85, range: 2.1,  height: 'high', push: 0.12, label: 'ركلة رأس' },
+    teep:     { dmg: 3,  legDmg: 0,  stamina: 9,  startup: 0.16, active: 0.10, recover: 0.38, range: 2.35, height: 'body', push: 0.55, label: 'دفعة قدم' }
   };
 
   /* style weights: relative move preference. telegraph = wind-up seconds. */
@@ -86,7 +86,7 @@
     out.push = m.push;
     if (def.blocking) {
       if (m.height === 'low') {
-        if (def.blockAge <= 0.3) { /* timed check */
+        if (def.blockAge <= 0.35) { /* timed check */
           out.result = 'checked'; out.checked = true; out.attLegDmg = 6; out.push = 0;
           return out;
         }

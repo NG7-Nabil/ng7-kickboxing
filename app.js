@@ -81,7 +81,7 @@ function vibrate(p) { if (save.vibration && navigator.vibrate) { try { navigator
 /* ---------------- three setup ---------------- */
 const canvas = $('gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-let pixelRatioCap = 1.75;
+let pixelRatioCap = 1.6;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.outputEncoding = THREE.sRGBEncoding;
@@ -346,29 +346,29 @@ function buildBoxer(cfg) {
     sleeve.position.y = -0.10; sleeve.castShadow = true; hip.add(sleeve);
     const knee = new THREE.Group(); knee.position.y = -0.44; hip.add(knee);
     knee.add(limb(0.062, 0.044, 0.42, skin));
-    const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.048, 0.09, 8), gloveM);
-    ankle.position.y = -0.40; knee.add(ankle);
+    const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.048, 0.09, 8), trimM);
+    ankle.position.y = -0.38; knee.add(ankle);
     const foot = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.045, 0.23), skin);
-    foot.position.set(0, -0.465, 0.055); foot.castShadow = true; knee.add(foot);
+    foot.position.set(0, -0.445, 0.055); foot.castShadow = true; knee.add(foot);
     return { hip, knee, foot };
   }
   const aL = arm(-1), aR = arm(1), lL = leg(-1), lR = leg(1);
   /* blob shadow */
-  const blob = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false }));
+  const blob = new THREE.Mesh(new THREE.CircleGeometry(0.36, 20),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.26, depthWrite: false }));
   blob.rotation.x = -Math.PI / 2; blob.position.y = 0.012; root.add(blob);
   root.scale.setScalar(cfg.build || 1);
   return { root, tilt, facing, body, hips, torso, head,
            shL: aL.sh, elL: aL.el, gloveL: aL.glove, fistL: aL.fist,
            shR: aR.sh, elR: aR.el, gloveR: aR.glove, fistR: aR.fist,
-           hipL: lL.hip, kneeL: lL.knee, hipR: lR.hip, kneeR: lR.knee,
+           hipL: lL.hip, kneeL: lL.knee, footL: lL.foot, hipR: lR.hip, kneeR: lR.knee, footR: lR.foot,
            gloveMat: gloveM, blob };
 }
 const PLAYER_CFG = { skin: 0xb57a52, shorts: 0xc81e1e, gloves: 0xdc2626, hair: 0x171310, build: 1.0 };
 let playerMesh = buildBoxer(PLAYER_CFG); scene.add(playerMesh.root);
 let oppMesh = buildBoxer(L.OPPONENTS[0]); scene.add(oppMesh.root);
 /* telegraph ring under opponent */
-const teleRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.52, 32),
+const teleRing = new THREE.Mesh(new THREE.RingGeometry(0.48, 0.62, 32),
   new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
 teleRing.rotation.x = -Math.PI / 2; scene.add(teleRing);
 
@@ -381,38 +381,40 @@ function basePose() {
     pivotY: 0, leanZ: 0, fallX: 0 };
 }
 function movePose(move, e, p) {
-  /* e: extension 0..1 (negative = wind-up), p: raw phase 0..1 */
+  /* e: extension 0..1 (negative = wind-up), p: raw phase 0..1.
+     x = clamped e for elbows/knees: negative e would fold them through the body. */
+  const x = clamp(e, 0, 1);
   switch (move) {
     case 'jab':
-      p.shLX = lerp(-0.92, -1.52, e); p.elLX = lerp(-2.05, -0.04, e);
+      p.shLX = lerp(-0.92, -1.74, e); p.elLX = lerp(-2.05, -0.04, x);
       p.torsoY = lerp(0.30, 0.52, e); p.torsoX += 0.14 * e; p.hipsZ = 0.14 * e; break;
     case 'cross':
-      p.shRX = lerp(-0.92, -1.54, e); p.elRX = lerp(-2.15, -0.04, e);
+      p.shRX = lerp(-0.92, -1.76, e); p.elRX = lerp(-2.15, -0.04, x);
       p.torsoY = lerp(0.30, -0.42, e); p.torsoX += 0.16 * e; p.hipsZ = 0.16 * e;
       p.pivotY = -0.35 * e; break;
     case 'lowkick':
-      p.hipRX = lerp(0.18, -0.95, e); p.hipRZ = lerp(-0.06, -0.42, e);
-      p.kneeR = lerp(0.38, 0.10, e); p.torsoY = lerp(0.30, -0.55, e);
-      p.torsoZ = -0.18 * e; p.pivotY = -0.65 * e; p.hipsY -= 0.03 * e;
-      p.shRX = lerp(-0.92, -0.25, e); p.elRX = lerp(-2.15, -0.7, e); /* arm swings back */
+      p.hipRX = lerp(0.18, -1.02, e); p.hipRZ = lerp(-0.06, -0.14, e);
+      p.kneeR = lerp(0.38, 0.10, x); p.torsoY = lerp(0.30, -0.55, e);
+      p.torsoZ = -0.18 * e; p.pivotY = -0.45 * e; p.hipsY -= 0.03 * e;
+      p.shRX = lerp(-0.92, -0.25, e); p.elRX = lerp(-2.15, -0.7, x); /* arm swings back */
       p.shLX = lerp(-0.92, -1.15, e); break;                            /* lead guard stays up */
     case 'bodykick':
-      p.hipRX = lerp(0.18, -1.28, e); p.hipRZ = lerp(-0.06, -0.38, e);
-      p.kneeR = lerp(0.38, 0.06, e); p.torsoY = lerp(0.30, -0.62, e);
-      p.torsoZ = -0.30 * e; p.pivotY = -0.8 * e; p.hipsY += 0.02 * e;
-      p.shRX = lerp(-0.92, -0.15, e); p.elRX = lerp(-2.15, -0.6, e);
+      p.hipRX = lerp(0.18, -1.95, e); p.hipRZ = lerp(-0.06, -0.12, e);
+      p.kneeR = lerp(0.38, 0.08, x); p.torsoY = lerp(0.30, -0.62, e);
+      p.torsoZ = -0.34 * e; p.pivotY = -0.6 * e; p.hipsY += 0.04 * e;
+      p.shRX = lerp(-0.92, -0.15, e); p.elRX = lerp(-2.15, -0.6, x);
       p.shLX = lerp(-0.92, -1.2, e); break;
     case 'headkick':
-      p.hipRX = lerp(0.18, -1.72, e); p.hipRZ = lerp(-0.06, -0.30, e);
-      p.kneeR = lerp(0.38, 0.04, e); p.torsoY = lerp(0.30, -0.7, e);
-      p.torsoZ = -0.42 * e; p.pivotY = -0.95 * e; p.hipsY += 0.05 * e;
-      p.shRX = lerp(-0.92, -0.05, e); p.elRX = lerp(-2.15, -0.5, e);
+      p.hipRX = lerp(0.18, -2.52, e); p.hipRZ = lerp(-0.06, -0.10, e);
+      p.kneeR = lerp(0.38, 0.16, x); p.torsoY = lerp(0.30, -0.7, e);
+      p.torsoZ = -0.50 * e; p.pivotY = -0.75 * e; p.hipsY += 0.07 * e;
+      p.shRX = lerp(-0.92, -0.05, e); p.elRX = lerp(-2.15, -0.5, x);
       p.shLX = lerp(-0.92, -1.25, e); p.headX = 0.12 - 0.2 * e; break;
     case 'teep': {
-      const chamber = Math.sin(Math.min(1, Math.max(0, p * 1.6)) * Math.PI) ;
-      p.hipLX = lerp(-0.28, -1.38, e); p.kneeL = lerp(0.34, 0.05, e) + chamber * (1 - e) * 1.1;
+      const chamber = Math.sin(clamp(e, 0, 1) * Math.PI);
+      p.hipLX = lerp(-0.28, -1.38, e); p.kneeL = lerp(0.34, 0.05, x) + chamber * (1 - x) * 1.1;
       p.torsoX = lerp(0.14, -0.08, e); p.torsoY = lerp(0.30, 0.12, e);
-      p.hipsZ = -0.06 * e; p.shLX = lerp(-0.92, -0.4, e); p.elLX = lerp(-2.05, -1.2, e);
+      p.hipsZ = -0.06 * e; p.shLX = lerp(-0.92, -0.4, e); p.elLX = lerp(-2.05, -1.2, x);
       break;
     }
   }
@@ -433,10 +435,10 @@ function applyPose(m, p) {
 /* ---------------- fighters & fight state ---------------- */
 function makeFighter(isPlayer, cfg) {
   return { isPlayer, cfg, hp: 100, maxHp: 100, stamina: 100, leg: 100,
-    action: null, buffered: null, blocking: false, blockStart: -9,
+    action: null, buffered: null, bufferedEvade: null, blocking: false, blockHeld: false, blockStart: -9,
     dodgeT: 0, dodgeDir: 0, duckT: 0, hitT: 0, staggerT: 0, downT: 0,
     knockdowns: 0, score: 0, combo: 0, comboT: 0, history: [],
-    counterT: 0, aiT: 1, aiState: 'idle', teleT: 0, teleMove: null, feinting: false,
+    counterT: 0, rising: false, fallP: 0, aiT: 1, aiState: 'idle', teleT: 0, teleMove: null, feinting: false,
     x: 0, baseX: 0, recoil: 0, dead: false, won: false, lastDodgeDir: 0, sameDodge: 0 };
 }
 let P = makeFighter(true, PLAYER_CFG);
@@ -466,8 +468,8 @@ function startFight(oppCfg, oppIndex, endless, streak) {
   playerMesh.baseFacingY = Math.PI;
   resetFighter(P, PLAYER_CFG, 100);
   resetFighter(O, oppCfg, oppCfg.hp);
-  P.baseX = -0.38; O.baseX = 0.18; P.x = P.baseX; O.x = O.baseX;
-  G.round = 1; G.timer = 60; G.distance = 2.1; G.phase = 'banner'; G.phaseT = 1.5;
+  P.baseX = -0.30; O.baseX = 0.08; P.x = P.baseX; O.x = O.baseX;
+  G.round = 1; G.timer = 60; G.distance = 1.5; G.phase = 'banner'; G.phaseT = 1.5;
   G.result = null; G.downFighter = null; G.timeScale = 1; G.slowmoT = 0;
   G.stats = { landed: 0, taken: 0, bestCombo: 0, counters: 0 };
   G.hintStep = save.seenHelp ? 99 : 0;
@@ -484,9 +486,11 @@ function extensionAt(action) {
   const p = clamp(action.t / total, 0, 1);
   const outEnd = action.startup / total, holdEnd = (action.startup + action.active) / total;
   if (p < outEnd) {
-    const u = p / outEnd; /* wind-up dip, then snap out to impact */
-    return u < 0.4 ? -0.38 * Math.sin(u / 0.4 * Math.PI / 2)
-                   : lerp(-0.38, 1, easeOut((u - 0.4) / 0.6));
+    const u = p / outEnd; /* wind-up dip, then snap out to impact.
+       Starts from the telegraph pose (-0.42) or guard (0): no pop. */
+    const startE = action.fromTele ? -0.42 : 0;
+    return u < 0.35 ? lerp(startE, -0.42, Math.sin(u / 0.35 * Math.PI / 2))
+                    : lerp(-0.42, 1, easeOut((u - 0.35) / 0.65));
   }
   if (p < holdEnd) return 1;
   return 1 - easeInOut((p - holdEnd) / (1 - holdEnd));
@@ -496,13 +500,13 @@ function startMove(f, move) {
   const speedMul = (f.isPlayer ? 1 : f.cfg.speed) *
     L.legSpeedFactor(f.leg) * L.staminaSpeedFactor(f.stamina);
   const flow = f.isPlayer ? L.flowRecoverMul(f.history, move) : 1;
-  f.action = { move, t: 0, struck: false,
+  f.action = { move, t: 0, struck: false, fromTele: !!f.fromTele,
     startup: m.startup / speedMul, active: m.active / speedMul,
     recover: m.recover * flow / speedMul };
   f.stamina = clamp(f.stamina - m.stamina, 0, 100);
   f.history.push(move); if (f.history.length > 4) f.history.shift();
   f.blocking = false;
-  if (move === 'jab' || move === 'cross') G.distance = Math.max(0.85, G.distance - 0.10);
+  if (move === 'jab' || move === 'cross') G.distance = Math.max(0.95, G.distance - 0.06);
   if (!f.isPlayer) { /* player may react-block/check */
     maybePlayerAutoReact(move);
   } else {
@@ -520,7 +524,8 @@ function tryMove(f, move) {
   startMove(f, move); return true;
 }
 function doDodge(f, dir) { /* dir -1 screen-left, +1 screen-right */
-  if (G.phase !== 'fight' || G.paused || f.dead || f.downT > 0 || f.action) return;
+  if (G.phase !== 'fight' || G.paused || f.dead || f.downT > 0) return;
+  if (f.action) { f.bufferedEvade = { type: 'dodge', dir }; return; }
   const dur = 0.42 / (L.legSpeedFactor(f.leg) * L.staminaSpeedFactor(f.stamina));
   f.dodgeT = dur; f.dodgeDur = dur; f.dodgeDir = dir;
   f.stamina = clamp(f.stamina - 4, 0, 100); f.blocking = false;
@@ -529,14 +534,21 @@ function doDodge(f, dir) { /* dir -1 screen-left, +1 screen-right */
   }
 }
 function doDuck(f) {
-  if (G.phase !== 'fight' || G.paused || f.dead || f.downT > 0 || f.action) return;
+  if (G.phase !== 'fight' || G.paused || f.dead || f.downT > 0) return;
+  if (f.action) { f.bufferedEvade = { type: 'duck' }; return; }
   f.duckT = 0.42; f.blocking = false; f.stamina = clamp(f.stamina - 3, 0, 100);
 }
 function setBlock(f, on) {
-  if (f.dead || f.downT > 0) { f.blocking = false; return; }
-  if (on && !f.blocking && !f.action && f.dodgeT <= 0) {
+  f.blockHeld = on;
+  if (!on) { f.blocking = false; return; }
+  if (f.dead || f.downT > 0 || G.paused) { f.blocking = false; return; }
+  if (!f.blocking && !f.action && f.dodgeT <= 0 && f.duckT <= 0) {
     f.blocking = true; f.blockStart = G.time;
-  } else if (!on) f.blocking = false;
+  }
+}
+function clearTransient(f) {
+  f.action = null; f.buffered = null; f.bufferedEvade = null;
+  f.blocking = false; f.teleMove = null; f.teleT = 0; f.feinting = false;
 }
 
 /* opponent reaction to player move: block / check / dodge / counter prep */
@@ -558,6 +570,7 @@ function maybePlayerAutoReact() { /* player reacts manually — skill */ }
 
 function strikeImpact(att, move) {
   const def = opponentOf(att), m = L.MOVES[move];
+  if (G.phase !== 'fight' || def.downT > 0 || def.dead) return; /* no hitting a downed fighter */
   let dodging = def.dodgeT > 0.01;
   /* later opponents read repeated same-direction dodges */
   if (!att.isPlayer && dodging && P.sameDodge >= 2 && Math.random() < (O.cfg.feint || 0)) {
@@ -568,10 +581,11 @@ function strikeImpact(att, move) {
     { blocking: def.blocking, blockAge: G.time - def.blockStart,
       dodging, ducking: def.duckT > 0.01 },
     G.distance, att.isPlayer ? 1 : att.cfg.power);
-  const defMesh = fighterMesh(def);
+  const defMesh = fighterMesh(def), attMesh = fighterMesh(att);
   const hitPos = new THREE.Vector3();
-  (m.height === 'low' ? defMesh.hipL : defMesh.head).getWorldPosition(hitPos);
-  hitPos.y += m.height === 'low' ? -0.35 : 0.1;
+  const limbObj = move === 'jab' ? attMesh.fistL : move === 'cross' ? attMesh.fistR
+    : move === 'teep' ? attMesh.footL : attMesh.footR;
+  limbObj.getWorldPosition(hitPos);
 
   if (out.result === 'whiff' || out.result === 'dodged' || out.result === 'ducked') {
     AudioSys.whiff();
@@ -592,7 +606,7 @@ function strikeImpact(att, move) {
   def.hp = clamp(def.hp - out.dmg, 0, def.maxHp);
   def.leg = clamp(def.leg - out.legDmg, 0, 100);
   def.stamina = clamp(def.stamina - out.defStaminaDrain, 0, 100);
-  G.distance = clamp(G.distance + out.push, 0.85, 3.1);
+  G.distance = clamp(G.distance + out.push, 0.95, 2.6);
   const heavy = move === 'headkick' || move === 'bodykick' || out.counter;
   if (out.result === 'hit') {
     def.hitT = heavy ? 0.42 : 0.26; def.recoil = heavy ? 1 : 0.55;
@@ -622,7 +636,7 @@ function strikeImpact(att, move) {
 }
 
 function knockdown(f) {
-  f.knockdowns++; f.action = null; f.blocking = false; f.teleMove = null;
+  f.knockdowns++; clearTransient(f); clearTransient(opponentOf(f)); f.fallP = 0; f.rising = false;
   opponentOf(f).score += 15;
   G.downFighter = f; G.phase = 'count'; G.count = 0; G.countT = 0; G.mash = 0;
   f.downT = 999;
@@ -657,22 +671,22 @@ function updateAI(dt) {
         O.feinting = false;
         O.teleMove = pickWeighted(O.cfg.weights);
         O.teleT = O.cfg.telegraph * 0.55;
-      } else if (!O.action && O.staggerT <= 0) startMove(O, mv);
+      } else if (!O.action && O.staggerT <= 0) { O.fromTele = true; startMove(O, mv); O.fromTele = false; }
     }
     return;
   }
   if (O.action || O.staggerT > 0 || O.dodgeT > 0 || O.duckT > 0) return;
   O.aiT -= dt;
   /* distance management */
-  const desired = O.cfg.style.includes('ساق') ? 1.95 : 1.55;
+  const desired = O.cfg.style.includes('ساق') ? 1.72 : 1.42;
   if (G.distance > desired + 0.25) G.distance = Math.max(desired, G.distance - dt * 0.55 * O.cfg.speed);
   else if (G.distance < desired - 0.45 && Math.random() < dt * 0.8) G.distance += dt * 0.4;
-  O.x += (P.x + 0.55 - O.x) * Math.min(1, dt * 1.4); /* track player laterally */
+  O.x += (P.x + 0.38 - O.x) * Math.min(1, dt * 2.2); /* hold the facing axis */
   if (O.aiT > 0) return;
   const tired = O.stamina < 25;
   O.aiT = (tired ? 0.85 : 0.42) / O.cfg.aggression * (0.7 + Math.random() * 0.7);
   const roll = Math.random();
-  if (G.distance > 2.35) { /* too far: close in or long kick */
+  if (G.distance > 2.1) { /* too far: close in or long kick */
     if (roll < 0.4) { O.teleMove = roll < 0.2 ? 'teep' : 'lowkick'; O.teleT = O.cfg.telegraph; }
     return;
   }
@@ -709,6 +723,10 @@ function updateFighter(f, dt) {
   /* stamina regen (not while blocking/attacking) */
   if (!f.action && !f.blocking && f.downT <= 0)
     f.stamina = clamp(f.stamina + dt * (f.dodgeT > 0 || f.duckT > 0 ? 4 : 11), 0, 100);
+  if (f.blockHeld && !f.blocking && !f.action && f.dodgeT <= 0 && f.duckT <= 0 &&
+      f.downT <= 0 && !f.dead && G.phase === 'fight') {
+    f.blocking = true; f.blockStart = G.time;
+  }
   if (f.blocking) f.stamina = clamp(f.stamina - dt * 5, 0, 100);
   if (f.blocking && f.stamina <= 0) f.blocking = false;
 
@@ -718,7 +736,10 @@ function updateFighter(f, dt) {
     if (!a.struck && a.t >= a.startup) { a.struck = true; strikeImpact(f, a.move); }
     if (a.t >= a.startup + a.active + a.recover) {
       f.action = null;
-      if (f.buffered && G.phase === 'fight') { const b = f.buffered; f.buffered = null; startMove(f, b); }
+      if (f.bufferedEvade && G.phase === 'fight') {
+        const ev = f.bufferedEvade; f.bufferedEvade = null;
+        if (ev.type === 'dodge') doDodge(f, ev.dir); else doDuck(f);
+      } else if (f.buffered && G.phase === 'fight') { const b = f.buffered; f.buffered = null; startMove(f, b); }
       else if (!f.isPlayer) aiComboFollow();
     }
   } else if (f.buffered && f.dodgeT <= 0 && f.duckT <= 0 && G.phase === 'fight') {
@@ -726,6 +747,9 @@ function updateFighter(f, dt) {
   }
 
   /* ---- pose ---- */
+  /* face the opponent exactly, so strikes travel straight at the target */
+  const opp = opponentOf(f);
+  m.baseFacingY = Math.atan2(opp.x - f.x, (f.isPlayer ? -1 : 1) * Math.max(0.6, G.distance));
   const p = basePose();
   const bounceAmp = f.downT > 0 ? 0 : 0.028 * L.legSpeedFactor(f.leg);
   const bounce = Math.abs(Math.sin(G.time * 5.2 + (f.isPlayer ? 0 : 1.7))) * bounceAmp;
@@ -767,7 +791,7 @@ function updateFighter(f, dt) {
   }
   if (f.dodgeT > 0 && f.downT <= 0) {
     const d = Math.sin(clamp(1 - f.dodgeT / (f.dodgeDur || 0.42), 0, 1) * Math.PI);
-    p.leanZ += (f.isPlayer ? 1 : -1) * f.dodgeDir * 0.42 * d;
+    p.leanZ += (f.isPlayer ? 1 : -1) * f.dodgeDir * 0.34 * d;
     p.hipsY -= 0.09 * d; p.torsoZ += f.dodgeDir * 0.2 * d;
   }
   if (f.recoil > 0 && f.downT <= 0) {
@@ -776,23 +800,29 @@ function updateFighter(f, dt) {
   applyPose(m, p);
 
   /* ---- placement ---- */
-  let x = f.x, z = f.isPlayer ? G.distance / 2 : -G.distance / 2;
+  const dist = G.phase === 'corner'
+    ? lerp(G.distance, 2.55, easeInOut(clamp((5 - G.phaseT) / 1.6, 0, 1))) : G.distance;
+  let x = f.x, z = f.isPlayer ? 0.62 : 0.62 - dist;
+  if (f.action) { /* step in with the strike so the limb visibly connects */
+    const STEP = { jab: 0.64, cross: 0.68, lowkick: 0.58, bodykick: 0.58, headkick: 0.58, teep: 0.48 };
+    const ext = clamp(extensionAt(f.action), 0, 1);
+    z += (f.isPlayer ? -1 : 1) * ext * (STEP[f.action.move] || 0.3);
+  }
   if (f.dodgeT > 0) {
     const d = Math.sin(clamp(1 - f.dodgeT / (f.dodgeDur || 0.42), 0, 1) * Math.PI);
-    x += f.dodgeDir * 0.55 * d;
+    x += f.dodgeDir * 0.48 * d;
   }
-  if (G.phase === 'corner') { x = f.isPlayer ? 2.2 : -2.2; z = f.isPlayer ? 2.2 : -2.2; }
   m.root.position.set(x, CANVAS_Y, z);
-  m.blob.material.opacity = f.downT > 0 ? 0.2 : 0.32;
+  m.blob.material.opacity = f.downT > 0 ? 0.16 : 0.26;
   /* telegraph glow */
   if (!f.isPlayer) {
     const on = !!f.teleMove && G.phase === 'fight';
     teleRing.position.set(x, CANVAS_Y + 0.02, z);
-    teleRing.material.opacity += ((on ? 0.75 : 0) - teleRing.material.opacity) * Math.min(1, dt * 14);
+    teleRing.material.opacity += ((on ? 0.95 : 0) - teleRing.material.opacity) * Math.min(1, dt * 14);
     const s = on ? 1 + Math.sin(G.time * 18) * 0.08 : 1;
     teleRing.scale.set(s, s, 1);
     m.gloveMat.emissive = m.gloveMat.emissive || new THREE.Color(0);
-    m.gloveMat.emissive.setHex(on ? 0x7c2d12 : 0x000000);
+    m.gloveMat.emissive.setHex(on ? 0xb45309 : 0x000000);
   }
 }
 
@@ -934,6 +964,7 @@ function recordResult(winner) {
 }
 
 /* ---------------- input ---------------- */
+const ctlButtons = Array.from(document.querySelectorAll('.ctl'));
 const ACTIONS = {
   jab: () => tryMove(P, 'jab'), cross: () => tryMove(P, 'cross'),
   lowkick: () => tryMove(P, 'lowkick'), bodykick: () => tryMove(P, 'bodykick'),
@@ -941,10 +972,11 @@ const ACTIONS = {
   dodgeL: () => doDodge(P, -1), dodgeR: () => doDodge(P, 1),
   duck: () => doDuck(P)
 };
-document.querySelectorAll('.ctl').forEach(btn => {
+ctlButtons.forEach(btn => {
   const act = btn.dataset.act;
   const down = e => {
     e.preventDefault(); AudioSys.ensure();
+    try { btn.setPointerCapture(e.pointerId); } catch (err) {}
     btn.classList.add('pressed');
     if (G.phase === 'count' && G.downFighter === P) G.mash++;
     if (act === 'block') setBlock(P, true);
@@ -957,7 +989,6 @@ document.querySelectorAll('.ctl').forEach(btn => {
   btn.addEventListener('pointerdown', down);
   btn.addEventListener('pointerup', up);
   btn.addEventListener('pointercancel', up);
-  btn.addEventListener('pointerleave', up);
   btn.addEventListener('contextmenu', e => e.preventDefault());
 });
 /* gestures on canvas: tap sides punch, swipe dodge/duck/teep, hold block */
@@ -974,6 +1005,7 @@ canvas.addEventListener('pointermove', e => {
   const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
   if (Math.abs(dx) > 42 || Math.abs(dy) > 42) {
     clearTimeout(gesture.hold); gesture.done = true;
+    if (gesture.blocked) { setBlock(P, false); gesture.blocked = false; }
     if (Math.abs(dx) > Math.abs(dy)) doDodge(P, dx > 0 ? 1 : -1);
     else if (dy > 0) doDuck(P);
     else tryMove(P, 'teep');
@@ -1070,8 +1102,8 @@ function setupAttract() {
   playerMesh.baseFacingY = Math.PI;
   resetFighter(P, PLAYER_CFG, 100);
   resetFighter(O, L.OPPONENTS[0], 100);
-  P.baseX = -0.38; O.baseX = 0.18; P.x = P.baseX; O.x = O.baseX;
-  G.distance = 2.0;
+  P.baseX = -0.30; O.baseX = 0.08; P.x = P.baseX; O.x = O.baseX;
+  G.distance = 2.3;
 }
 
 /* ---------------- fight flow update ---------------- */
@@ -1088,8 +1120,8 @@ function updateFlow(dt) {
         recordResult(w); endFight(w, 'decision');
       } else {
         G.phase = 'corner'; G.phaseT = 5;
-        banner('نهاية الجولة ' + G.round + ' — لركنك!', 1600);
-        P.action = O.action = null; O.teleMove = null;
+        banner('نهاية الجولة ' + G.round + ' — استراحة', 1600);
+        clearTransient(P); clearTransient(O);
         P.stamina = clamp(P.stamina + 45, 0, 100); O.stamina = clamp(O.stamina + 45, 0, 100);
         P.leg = clamp(P.leg + 12, 0, 100); O.leg = clamp(O.leg + 12, 0, 100);
         P.hp = clamp(P.hp + 6, 0, P.maxHp); O.hp = clamp(O.hp + 6, 0, O.maxHp);
@@ -1097,18 +1129,28 @@ function updateFlow(dt) {
       }
     }
     /* player steps in if too far and idle */
-    if (G.distance > 2.45 && !P.action) G.distance -= dt * 0.35;
+    if (G.distance > 1.95 && !P.action) G.distance = Math.max(1.5, G.distance - dt * 0.55);
     updateAI(dt);
   } else if (G.phase === 'corner') {
     G.phaseT -= dt;
     if (G.phaseT <= 0) {
-      G.round++; G.timer = 60; G.distance = 2.1; G.phase = 'banner'; G.phaseT = 1.2;
+      G.round++; G.timer = 60; G.distance = 1.5; G.phase = 'banner'; G.phaseT = 1.2;
       P.x = P.baseX; O.x = O.baseX;
       banner('الجولة ' + G.round, 1100); AudioSys.bell(); updateHUD();
     }
   } else if (G.phase === 'count') {
     const f = G.downFighter;
-    f.fallP = clamp((f.fallP || 0) + dt * 1.6, 0, 1);
+    if (f.rising) {
+      f.fallP = clamp(f.fallP - dt * 1.9, 0, 1);
+      if (f.fallP <= 0) {
+        const outcome = L.knockdownOutcome(f.knockdowns);
+        f.hp = outcome.getUpHp; f.downT = 0; f.rising = false; f.staggerT = 0.6;
+        f.stamina = clamp(f.stamina + 25, 0, 100);
+        G.phase = 'fight'; G.distance = 1.65; G.downFighter = null;
+        banner(f.isPlayer ? 'قمت! كمّل يا بطل 💪' : 'قام! انتبه', 1000);
+        AudioSys.roar(false); updateHUD();
+      }
+    } else f.fallP = clamp((f.fallP || 0) + dt * 1.6, 0, 1);
     G.countT += dt;
     const interval = f.isPlayer ? Math.max(0.32, 0.58 - G.mash * 0.02) : 0.58;
     if (G.countT >= interval) {
@@ -1124,12 +1166,8 @@ function updateFlow(dt) {
           f.dead = true;
           const winner = f.isPlayer ? 'opponent' : 'player';
           recordResult(winner); endFight(winner, 'ko');
-        } else {
-          f.hp = outcome.getUpHp; f.downT = 0; f.fallP = 0; f.staggerT = 0.6;
-          f.stamina = clamp(f.stamina + 25, 0, 100);
-          G.phase = 'fight'; G.distance = 2.0; G.downFighter = null;
-          banner(f.isPlayer ? 'قمت! كمّل يا بطل 💪' : 'قام! انتبه', 1000);
-          AudioSys.roar(false); updateHUD();
+        } else if (!f.rising) {
+          f.rising = true; /* stand up over ~0.55s, no teleport */
         }
       }
     }
@@ -1137,12 +1175,12 @@ function updateFlow(dt) {
   const t = Math.max(0, Math.ceil(G.timer));
   $('timer').textContent = Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
   $('timer').style.color = G.timer < 10 && G.phase === 'fight' ? '#f87171' : '#fff';
-  /* button cooldown states */
-  document.querySelectorAll('.ctl').forEach(btn => {
-    const act = btn.dataset.act;
-    const busy = !!P.action || P.downT > 0 || G.phase !== 'fight';
-    btn.classList.toggle('cooling', busy && act !== 'block');
-  });
+  /* button cooldown states (only touch DOM when it changes) */
+  const busy = !!P.action || P.downT > 0 || G.phase !== 'fight';
+  if (busy !== G._busyShown) {
+    G._busyShown = busy;
+    ctlButtons.forEach(btn => btn.classList.toggle('cooling', busy && btn.dataset.act !== 'block'));
+  }
 }
 
 /* ---------------- resize / quality ---------------- */
@@ -1150,7 +1188,9 @@ function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, pixelRatioCap));
   renderer.setSize(w, h);
-  camera.aspect = w / h; camera.updateProjectionMatrix();
+  camera.aspect = w / h;
+  camera.fov = camera.aspect < 0.9 ? 60 : camera.aspect > 1.6 ? 64 : 52;
+  camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize); resize();
 function autoQuality(frameMs) {
@@ -1158,7 +1198,7 @@ function autoQuality(frameMs) {
   if (G.frameAvg > 24 && G.qualityLevel < 2) {
     G.qualityLevel++;
     pixelRatioCap = G.qualityLevel === 1 ? 1.35 : 1.1;
-    if (G.qualityLevel === 2) renderer.shadowMap.enabled = false;
+    if (G.qualityLevel === 2) keyLight.castShadow = false;
     resize(); G.frameAvg = 16;
   }
 }
@@ -1176,7 +1216,7 @@ function frame(now) {
   let dt = Math.min(0.1, frameMs / 1000); lastT = now;
   autoQuality(frameMs);
   if (G.slowmoT > 0) { G.slowmoT -= dt; G.timeScale = 0.28; } else G.timeScale = 1;
-  const sdt = G.paused ? 0 : dt * G.timeScale;
+  const sdt = (G.paused || G.qaFreeze) ? 0 : dt * G.timeScale;
   G.time += sdt;
   if (!G.paused) {
     updateFlow(sdt);
@@ -1184,16 +1224,19 @@ function frame(now) {
     updateParticles(sdt);
     crowd.material.opacity = 0.75 + Math.sin(G.time * 2.3) * 0.12;
     flashes.material.opacity = Math.random() < 0.06 ? 0.9 : Math.max(0, flashes.material.opacity - dt * 6);
-    if (['fight', 'banner', 'corner', 'count'].includes(G.phase)) updateHUD();
+    G._hudT = (G._hudT || 0) + dt;
+    if (G._hudT > 0.08 && ['fight', 'banner', 'corner', 'count'].includes(G.phase)) {
+      G._hudT = 0; updateHUD();
+    }
   }
   /* camera: over player's shoulder, offset right; menu = slow drift */
   const portrait = camera.aspect < 0.9;
   let camPos, look;
   if (G.screen === 'fight' || G.phase !== 'idle') {
     const push = G.camPush; G.camPush = Math.max(0, G.camPush - dt * 1.6);
-    camPos = new THREE.Vector3(1.38 - push * 0.35, portrait ? 2.38 : 2.18,
-      (portrait ? 5.55 : 4.55) - push * 0.8);
-    look = new THREE.Vector3(-0.12, 1.42, -0.65);
+    camPos = new THREE.Vector3(0.88 - push * 0.22, portrait ? 2.22 : 2.2,
+      (portrait ? 4.65 : 4.7) - push * 0.7);
+    look = new THREE.Vector3(0.0, portrait ? 1.28 : 1.2, -0.55);
   } else {
     const a = Math.sin(G.time * 0.07) * 0.35;
     camPos = new THREE.Vector3(Math.sin(a) * 7.8, 3.6, Math.cos(a) * 7.8);
@@ -1238,6 +1281,44 @@ window.NG7B_QA = {
   setStamina: (p, o) => { if (p != null) P.stamina = p; if (o != null) O.stamina = o; },
   freezeAI: v => { O.aiT = v ? 9999 : 0.5; },
   noReact: () => { O.cfg = Object.assign({}, O.cfg, { block: 0, check: 0, feint: 0, noReact: true }); },
+  setLeg: (p, o) => { if (p != null) P.leg = p; if (o != null) O.leg = o; updateHUD(); },
+  screenPos: () => {
+    const proj = obj => { const v = new THREE.Vector3(); obj.getWorldPosition(v); v.project(camera);
+      return { x: +v.x.toFixed(3), y: +v.y.toFixed(3) }; };
+    return { oppHead: proj(oppMesh.head), oppRoot: proj(oppMesh.root),
+             playerHead: proj(playerMesh.head), playerRoot: proj(playerMesh.root) };
+  },
+  limbGap: () => { /* striking limb -> target part distance, world units */
+    const f = P.action ? P : O.action ? O : null;
+    if (!f) return null;
+    const att = fighterMesh(f), def = fighterMesh(opponentOf(f)), mv = f.action.move;
+    const limb = mv === 'jab' ? att.fistL : mv === 'cross' ? att.fistR
+      : mv === 'teep' ? att.footL : att.footR;
+    const a = new THREE.Vector3(), b = new THREE.Vector3();
+    limb.getWorldPosition(a);
+    if (mv.endsWith('kick')) { const k = new THREE.Vector3();
+      att.kneeR.getWorldPosition(k); a.lerp(k, 0.45); }
+    (L.MOVES[mv].height === 'low' ? def.hipL : L.MOVES[mv].height === 'body' ? def.torso : def.head)
+      .getWorldPosition(b);
+    if (L.MOVES[mv].height === 'low') { const k2 = new THREE.Vector3();
+      def.kneeL.getWorldPosition(k2); b.lerp(k2, 0.5); }
+    if (mv === 'bodykick') b.y += 0.32;
+    return { move: mv, gap: +a.distanceTo(b).toFixed(3) };
+  },
+  impactPose: (move, who) => { /* freeze at full extension for screenshots */
+    const f = who === 'opp' ? O : P;
+    f.action = null; startMove(f, move);
+    f.action.t = f.action.startup; f.action.struck = true;
+    G.qaFreeze = true;
+  },
+  poseFreeze: (kind) => {
+    if (kind === 'telegraph') { O.teleMove = 'cross'; O.teleT = 0.12; }
+    if (kind === 'dodgeL') { P.dodgeT = P.dodgeDur = 0.42; P.dodgeDir = -1; P.dodgeT = 0.21; }
+    if (kind === 'dodgeR') { P.dodgeT = P.dodgeDur = 0.42; P.dodgeDir = 1; P.dodgeT = 0.21; }
+    if (kind === 'block') { P.blocking = true; P.blockStart = G.time; }
+    G.qaFreeze = true;
+  },
+  unfreeze: () => { G.qaFreeze = false; },
   save: () => JSON.parse(JSON.stringify(save)),
   setSave: s => { save = L.parseSave(s); persist(); refreshMenu(); }
 };
