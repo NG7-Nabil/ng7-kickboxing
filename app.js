@@ -1,0 +1,1245 @@
+'use strict';
+/* NG7 KICKBOXING — 3D kickboxing. Three.js vendored, logic in logic.js. */
+const L = window.NG7Logic;
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeOut = t => 1 - (1 - t) * (1 - t);
+const easeInOut = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+/* ---------------- save ---------------- */
+const SAVE_KEY = 'ng7-kickboxing-save-v1';
+let save = L.parseSave(localStorage.getItem(SAVE_KEY));
+function persist() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {} }
+
+/* ---------------- audio (synthesized, off by default) ---------------- */
+const AudioSys = {
+  ctx: null, master: null, crowdGain: null,
+  ensure() {
+    if (this.ctx || !save.sound) return;
+    try {
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.master = this.ctx.createGain(); this.master.gain.value = 0.8;
+      this.master.connect(this.ctx.destination);
+      this.startCrowd();
+    } catch (e) {}
+  },
+  noiseBuf() {
+    if (this._nb) return this._nb;
+    const b = this.ctx.createBuffer(1, this.ctx.sampleRate * 2, this.ctx.sampleRate);
+    const d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    return this._nb = b;
+  },
+  burst(freq, dur, gain, type) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource(); src.buffer = this.noiseBuf();
+    const f = this.ctx.createBiquadFilter(); f.type = type || 'lowpass'; f.frequency.value = freq;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(f); f.connect(g); g.connect(this.master); src.start(t); src.stop(t + dur);
+  },
+  thump(freq, dur, gain) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(freq, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * 0.4), t + dur);
+    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(this.master); o.start(t); o.stop(t + dur);
+  },
+  startCrowd() {
+    const src = this.ctx.createBufferSource(); src.buffer = this.noiseBuf(); src.loop = true;
+    const f = this.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 600; f.Q.value = 0.4;
+    this.crowdGain = this.ctx.createGain(); this.crowdGain.gain.value = 0.035;
+    src.connect(f); f.connect(this.crowdGain); this.crowdGain.connect(this.master); src.start();
+  },
+  roar(big) {
+    if (!this.ctx || !this.crowdGain) return;
+    const t = this.ctx.currentTime, g = this.crowdGain.gain;
+    g.cancelScheduledValues(t); g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(big ? 0.30 : 0.16, t + 0.25);
+    g.exponentialRampToValueAtTime(0.035, t + (big ? 3.2 : 1.6));
+  },
+  bell() {
+    if (!this.ctx) return;
+    [1568, 2093, 2637].forEach((fr, i) => {
+      const t = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = 'sine'; o.frequency.value = fr;
+      g.gain.setValueAtTime(0.12 / (i + 1), t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.1);
+      o.connect(g); g.connect(this.master); o.start(t); o.stop(t + 1.15);
+    });
+  },
+  hit(heavy) { this.burst(heavy ? 500 : 900, heavy ? 0.22 : 0.12, heavy ? 0.7 : 0.45); this.thump(heavy ? 90 : 130, 0.18, 0.6); },
+  blockSnd() { this.burst(400, 0.1, 0.3); this.thump(100, 0.1, 0.3); },
+  whiff() { this.burst(1800, 0.14, 0.10, 'bandpass'); },
+  countBeep() { this.thump(880, 0.12, 0.15); }
+};
+function vibrate(p) { if (save.vibration && navigator.vibrate) { try { navigator.vibrate(p); } catch (e) {} } }
+
+/* ---------------- three setup ---------------- */
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+let pixelRatioCap = 1.75;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputEncoding = THREE.sRGBEncoding;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+scene.fog = new THREE.Fog(0x000000, 14, 30);
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 60);
+
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x1a120c, 0.42));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
+keyLight.position.set(3.5, 8, 3);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.left = -5; keyLight.shadow.camera.right = 5;
+keyLight.shadow.camera.top = 5; keyLight.shadow.camera.bottom = -5;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+const spot = new THREE.SpotLight(0xfff2d9, 0.6, 30, 0.62, 0.45);
+spot.position.set(0, 10.5, 0.5);
+scene.add(spot); scene.add(spot.target);
+const rim = new THREE.DirectionalLight(0x88aaff, 0.35);
+rim.position.set(-4, 4, -6); scene.add(rim);
+
+const CANVAS_Y = 0.9;
+
+function canvasTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const x = c.getContext('2d');
+  x.fillStyle = '#c9d1d9'; x.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 900; i++) {
+    x.fillStyle = 'rgba(90,100,110,' + (Math.random() * 0.08) + ')';
+    x.fillRect(Math.random() * 512, Math.random() * 512, 2 + Math.random() * 22, 1.5);
+  }
+  x.strokeStyle = '#b91c1c'; x.lineWidth = 7;
+  x.beginPath(); x.arc(256, 256, 118, 0, Math.PI * 2); x.stroke();
+  x.strokeStyle = '#1e40af'; x.lineWidth = 3;
+  x.beginPath(); x.arc(256, 256, 104, 0, Math.PI * 2); x.stroke();
+  x.fillStyle = 'rgba(30,41,59,.85)'; x.textAlign = 'center';
+  x.font = '900 64px system-ui,sans-serif'; x.fillText('NG7', 256, 252);
+  x.font = '800 21px system-ui,sans-serif'; x.fillStyle = '#b91c1c';
+  x.fillText('K I C K B O X I N G', 256, 296);
+  const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 4;
+  return t;
+}
+function apronTexture() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#172554'; x.fillRect(0, 0, 1024, 128);
+  x.fillStyle = '#dc2626'; x.fillRect(0, 0, 1024, 10); x.fillRect(0, 118, 1024, 10);
+  x.fillStyle = '#f8fafc'; x.textAlign = 'center';
+  x.font = '900 46px system-ui,sans-serif';
+  x.fillText('NG7  KICKBOXING', 256, 86); x.fillText('NG7  KICKBOXING', 768, 86);
+  const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding;
+  return t;
+}
+
+function buildRing() {
+  const g = new THREE.Group();
+  const apron = new THREE.MeshStandardMaterial({ map: apronTexture(), roughness: 0.85 });
+  const platform = new THREE.Mesh(new THREE.BoxGeometry(7.6, CANVAS_Y, 7.6),
+    [apron, apron, new THREE.MeshStandardMaterial({ color: 0x9aa5b1, roughness: 1 }),
+     new THREE.MeshStandardMaterial({ color: 0x111111 }), apron, apron]);
+  platform.position.y = CANVAS_Y / 2; platform.receiveShadow = true; g.add(platform);
+  const mat = new THREE.Mesh(new THREE.PlaneGeometry(6.9, 6.9),
+    new THREE.MeshStandardMaterial({ map: canvasTexture(), roughness: 0.95 }));
+  mat.rotation.x = -Math.PI / 2; mat.position.y = CANVAS_Y + 0.005;
+  mat.receiveShadow = true; g.add(mat);
+
+  const R = 3.05; /* rope square half-size */
+  const corners = [[-R, -R], [R, -R], [R, R], [-R, R]];
+  const padColors = [0x1d4ed8, 0xf8fafc, 0xdc2626, 0xf8fafc]; /* blue, white, red, white */
+  corners.forEach((c, i) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.62, 10),
+      new THREE.MeshStandardMaterial({ color: 0x9ca3af, metalness: 0.6, roughness: 0.35 }));
+    post.position.set(c[0] * 1.04, CANVAS_Y + 0.81, c[1] * 1.04); g.add(post);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.25, 0.24),
+      new THREE.MeshStandardMaterial({ color: padColors[i], roughness: 0.6 }));
+    pad.position.set(c[0], CANVAS_Y + 0.78, c[1]);
+    pad.rotation.y = Math.atan2(c[0], c[1]); pad.castShadow = true; g.add(pad);
+  });
+  const ropeColors = [0xdc2626, 0xf8fafc, 0x1d4ed8, 0xf8fafc];
+  const ropeHeights = [1.32, 1.02, 0.72, 0.42];
+  ropeHeights.forEach((h, lvl) => {
+    const m = new THREE.MeshStandardMaterial({ color: ropeColors[lvl], roughness: 0.55 });
+    for (let s = 0; s < 4; s++) {
+      const a = corners[s], b = corners[(s + 1) % 4];
+      const mid = new THREE.Vector3((a[0] + b[0]) / 2, CANVAS_Y + h - 0.035, (a[1] + b[1]) / 2);
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(a[0], CANVAS_Y + h, a[1]), mid,
+        new THREE.Vector3(b[0], CANVAS_Y + h, b[1])]);
+      const ropeMat = s === 2 ? m.clone() : m;
+      if (s === 2) { ropeMat.transparent = true; ropeMat.opacity = 0.16; }
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 20, 0.028, 7), ropeMat));
+    }
+  });
+  /* rope spacers */
+  const tieMat = new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.8 });
+  for (let s = 0; s < 4; s++) {
+    const a = corners[s], b = corners[(s + 1) % 4];
+    [0.33, 0.66].forEach(f => {
+      const tie = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.95, 0.012), tieMat);
+      tie.position.set(lerp(a[0], b[0], f), CANVAS_Y + 0.87, lerp(a[1], b[1], f));
+      tie.rotation.y = Math.atan2(b[0] - a[0], b[1] - a[1]) + Math.PI / 2;
+      if (s === 2) tie.visible = false;
+      g.add(tie);
+    });
+  }
+  /* spotlight cone */
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(4.4, 9.6, 32, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xfff3d6, transparent: true, opacity: 0.045,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  cone.position.y = CANVAS_Y + 4.8; g.add(cone);
+  /* overhead rig */
+  const rig = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.06, 8, 40),
+    new THREE.MeshStandardMaterial({ color: 0x27272a, metalness: 0.5, roughness: 0.5 }));
+  rig.rotation.x = Math.PI / 2; rig.position.y = 9.4; g.add(rig);
+  for (let i = 0; i < 8; i++) {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xfff7e0 }));
+    const a = i / 8 * Math.PI * 2;
+    lamp.position.set(Math.cos(a) * 2.6, 9.32, Math.sin(a) * 2.6); g.add(lamp);
+  }
+  return g;
+}
+scene.add(buildRing());
+
+/* crowd + stars */
+function makePoints(n, gen, size, opacity) {
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const p = gen(i); pos.set([p[0], p[1], p[2]], i * 3); col.set(p[3], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({
+    size, vertexColors: true, transparent: true, opacity, depthWrite: false }));
+  scene.add(pts); return pts;
+}
+const crowd = makePoints(1100, () => {
+  const a = Math.random() * Math.PI * 2, r = 9.5 + Math.random() * 6;
+  const y = 0.6 + (r - 9.5) * 0.55 + Math.random() * 0.5;
+  const tone = 0.10 + Math.random() * 0.22, warm = Math.random() * 0.08;
+  return [Math.cos(a) * r, y, Math.sin(a) * r, [tone + warm, tone, tone + 0.05]];
+}, 0.14, 0.9);
+makePoints(260, () => {
+  const a = Math.random() * Math.PI * 2, e = 0.35 + Math.random() * 1.1, r = 26;
+  const b = 0.35 + Math.random() * 0.65;
+  return [Math.cos(a) * Math.cos(e) * r, Math.sin(e) * r, Math.sin(a) * Math.cos(e) * r, [b, b, b]];
+}, 0.09, 0.8);
+const flashes = makePoints(60, () => {
+  const a = Math.random() * Math.PI * 2, r = 10 + Math.random() * 5;
+  return [Math.cos(a) * r, 1 + (r - 10) * 0.55 + Math.random(), Math.sin(a) * r, [1, 1, 1]];
+}, 0.16, 0);
+
+/* impact particles */
+const PMAX = 320;
+const pGeo = new THREE.BufferGeometry();
+const pPos = new Float32Array(PMAX * 3), pVel = new Float32Array(PMAX * 3), pLife = new Float32Array(PMAX);
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+const particles = new THREE.Points(pGeo, new THREE.PointsMaterial({
+  color: 0xffffff, size: 0.045, transparent: true, opacity: 0.9, depthWrite: false }));
+particles.frustumCulled = false; scene.add(particles);
+let pCursor = 0;
+function spawnBurst(origin, n, speed, color) {
+  particles.material.color.setHex(color || 0xffffff);
+  for (let k = 0; k < n; k++) {
+    const i = pCursor; pCursor = (pCursor + 1) % PMAX;
+    pPos.set([origin.x, origin.y, origin.z], i * 3);
+    const th = Math.random() * Math.PI * 2, ph = Math.acos(2 * Math.random() - 1);
+    const s = speed * (0.4 + Math.random() * 0.9);
+    pVel.set([Math.sin(ph) * Math.cos(th) * s, Math.abs(Math.cos(ph)) * s * 0.8, Math.sin(ph) * Math.sin(th) * s], i * 3);
+    pLife[i] = 0.35 + Math.random() * 0.4;
+  }
+}
+function updateParticles(dt) {
+  for (let i = 0; i < PMAX; i++) {
+    if (pLife[i] <= 0) { pPos[i * 3 + 1] = -10; continue; }
+    pLife[i] -= dt;
+    pVel[i * 3 + 1] -= 5.5 * dt;
+    pPos[i * 3] += pVel[i * 3] * dt;
+    pPos[i * 3 + 1] += pVel[i * 3 + 1] * dt;
+    pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+  }
+  pGeo.attributes.position.needsUpdate = true;
+}
+
+/* ---------------- boxer builder ---------------- */
+function mat(color, rough) {
+  return new THREE.MeshStandardMaterial({ color, roughness: rough == null ? 0.62 : rough, flatShading: true });
+}
+function limb(r1, r2, len, material) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r2, len, 9), material);
+  m.position.y = -len / 2; m.castShadow = true; return m;
+}
+function buildBoxer(cfg) {
+  const skin = mat(cfg.skin, 0.55), shortsM = mat(cfg.shorts, 0.8),
+        gloveM = mat(cfg.gloves, 0.42), hairM = mat(cfg.hair, 0.9),
+        trimM = mat(0xf8fafc, 0.7);
+  const root = new THREE.Group();          /* position on ring */
+  const tilt = new THREE.Group(); root.add(tilt);       /* screen-space lean/fall */
+  const facing = new THREE.Group(); tilt.add(facing);   /* rotation.y */
+  const body = new THREE.Group(); facing.add(body);     /* lunge offset */
+  const hips = new THREE.Group(); hips.position.y = 0.98; body.add(hips);
+
+  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.205, 0.30, 11), shortsM);
+  pelvis.position.y = -0.05; pelvis.scale.z = 0.78; pelvis.castShadow = true; hips.add(pelvis);
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.07, 11), trimM);
+  waist.position.y = 0.115; waist.scale.z = 0.78; hips.add(waist);
+
+  const torso = new THREE.Group(); torso.position.y = 0.10; hips.add(torso);
+  const abs = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.145, 0.30, 11), skin);
+  abs.position.y = 0.15; abs.scale.z = 0.72; abs.castShadow = true; torso.add(abs);
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.215, 13, 11), skin);
+  chest.position.y = 0.40; chest.scale.set(1.18, 0.92, 0.74); chest.castShadow = true; torso.add(chest);
+  [-1, 1].forEach(s => { /* pecs */
+    const pec = new THREE.Mesh(new THREE.SphereGeometry(0.085, 9, 8), skin);
+    pec.position.set(s * 0.095, 0.44, 0.115); pec.scale.set(1.15, 0.62, 0.34); torso.add(pec);
+    const delt = new THREE.Mesh(new THREE.SphereGeometry(0.095, 9, 8), skin);
+    delt.position.set(s * 0.255, 0.50, 0); delt.castShadow = true; torso.add(delt);
+  });
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.12, 8), skin);
+  neck.position.y = 0.60; torso.add(neck);
+  const head = new THREE.Group(); head.position.y = 0.66; torso.add(head);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), skin);
+  skull.position.y = 0.09; skull.scale.set(0.92, 1.08, 0.98); skull.castShadow = true; head.add(skull);
+  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), skin);
+  jaw.position.set(0, -0.005, 0.035); jaw.scale.set(0.9, 0.75, 0.9); head.add(jaw);
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hairM);
+  hair.position.set(0, 0.105, -0.012); hair.scale.set(0.94, 1.05, 1.0); head.add(hair);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.055, 6), skin);
+  nose.position.set(0, 0.075, 0.125); nose.rotation.x = Math.PI / 2.3; head.add(nose);
+  [-1, 1].forEach(s => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 6), mat(0x14100c, 0.4));
+    eye.position.set(s * 0.045, 0.115, 0.112); head.add(eye);
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.011, 0.012), hairM);
+    brow.position.set(s * 0.047, 0.145, 0.115); brow.rotation.z = -s * 0.25; head.add(brow);
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 7, 6), skin);
+    ear.position.set(s * 0.115, 0.09, 0); ear.scale.set(0.45, 1, 0.7); head.add(ear);
+  });
+  const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.014, 0.012), mat(0x7f1d1d, 0.6));
+  mouth.position.set(0, 0.018, 0.108); head.add(mouth);
+
+  function arm(side) { /* side -1 left, +1 right */
+    const sh = new THREE.Group(); sh.position.set(side * 0.255, 0.50, 0); torso.add(sh);
+    sh.add(limb(0.062, 0.05, 0.30, skin));
+    const el = new THREE.Group(); el.position.y = -0.30; sh.add(el);
+    el.add(limb(0.048, 0.04, 0.27, skin));
+    const glove = new THREE.Group(); glove.position.y = -0.30; el.add(glove);
+    const fist = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), gloveM);
+    fist.scale.set(0.92, 1.12, 1.05); fist.position.y = -0.05; fist.castShadow = true; glove.add(fist);
+    const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 7), gloveM);
+    thumb.position.set(-side * 0.07, -0.02, 0.045); glove.add(thumb);
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.062, 0.09, 9), trimM);
+    cuff.position.y = 0.055; glove.add(cuff);
+    return { sh, el, glove, fist };
+  }
+  function leg(side) {
+    const hip = new THREE.Group(); hip.position.set(side * 0.105, -0.10, 0); hips.add(hip);
+    const thigh = limb(0.095, 0.068, 0.44, skin); hip.add(thigh);
+    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.17, 10), shortsM);
+    sleeve.position.y = -0.10; sleeve.castShadow = true; hip.add(sleeve);
+    const knee = new THREE.Group(); knee.position.y = -0.44; hip.add(knee);
+    knee.add(limb(0.062, 0.044, 0.42, skin));
+    const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.048, 0.09, 8), gloveM);
+    ankle.position.y = -0.40; knee.add(ankle);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.045, 0.23), skin);
+    foot.position.set(0, -0.465, 0.055); foot.castShadow = true; knee.add(foot);
+    return { hip, knee, foot };
+  }
+  const aL = arm(-1), aR = arm(1), lL = leg(-1), lR = leg(1);
+  /* blob shadow */
+  const blob = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false }));
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.012; root.add(blob);
+  root.scale.setScalar(cfg.build || 1);
+  return { root, tilt, facing, body, hips, torso, head,
+           shL: aL.sh, elL: aL.el, gloveL: aL.glove, fistL: aL.fist,
+           shR: aR.sh, elR: aR.el, gloveR: aR.glove, fistR: aR.fist,
+           hipL: lL.hip, kneeL: lL.knee, hipR: lR.hip, kneeR: lR.knee,
+           gloveMat: gloveM, blob };
+}
+const PLAYER_CFG = { skin: 0xb57a52, shorts: 0xc81e1e, gloves: 0xdc2626, hair: 0x171310, build: 1.0 };
+let playerMesh = buildBoxer(PLAYER_CFG); scene.add(playerMesh.root);
+let oppMesh = buildBoxer(L.OPPONENTS[0]); scene.add(oppMesh.root);
+/* telegraph ring under opponent */
+const teleRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.52, 32),
+  new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+teleRing.rotation.x = -Math.PI / 2; scene.add(teleRing);
+
+/* ---------------- poses ---------------- */
+/* pose = flat map of joint angles; blended every frame, direct motion */
+function basePose() {
+  return { hipsY: 0.98, hipsZ: 0, torsoX: 0.14, torsoY: 0.30, torsoZ: 0, headX: 0.12,
+    shLX: -0.92, shLZ: 0.22, elLX: -2.05, shRX: -0.92, shRZ: -0.22, elRX: -2.15,
+    hipLX: -0.28, hipLZ: 0.06, kneeL: 0.34, hipRX: 0.18, hipRZ: -0.06, kneeR: 0.38,
+    pivotY: 0, leanZ: 0, fallX: 0 };
+}
+function movePose(move, e, p) {
+  /* e: extension 0..1 (negative = wind-up), p: raw phase 0..1 */
+  switch (move) {
+    case 'jab':
+      p.shLX = lerp(-0.92, -1.52, e); p.elLX = lerp(-2.05, -0.04, e);
+      p.torsoY = lerp(0.30, 0.52, e); p.torsoX += 0.14 * e; p.hipsZ = 0.14 * e; break;
+    case 'cross':
+      p.shRX = lerp(-0.92, -1.54, e); p.elRX = lerp(-2.15, -0.04, e);
+      p.torsoY = lerp(0.30, -0.42, e); p.torsoX += 0.16 * e; p.hipsZ = 0.16 * e;
+      p.pivotY = -0.35 * e; break;
+    case 'lowkick':
+      p.hipRX = lerp(0.18, -0.95, e); p.hipRZ = lerp(-0.06, -0.42, e);
+      p.kneeR = lerp(0.38, 0.10, e); p.torsoY = lerp(0.30, -0.55, e);
+      p.torsoZ = -0.18 * e; p.pivotY = -0.65 * e; p.hipsY -= 0.03 * e;
+      p.shRX = lerp(-0.92, -0.25, e); p.elRX = lerp(-2.15, -0.7, e); /* arm swings back */
+      p.shLX = lerp(-0.92, -1.15, e); break;                            /* lead guard stays up */
+    case 'bodykick':
+      p.hipRX = lerp(0.18, -1.28, e); p.hipRZ = lerp(-0.06, -0.38, e);
+      p.kneeR = lerp(0.38, 0.06, e); p.torsoY = lerp(0.30, -0.62, e);
+      p.torsoZ = -0.30 * e; p.pivotY = -0.8 * e; p.hipsY += 0.02 * e;
+      p.shRX = lerp(-0.92, -0.15, e); p.elRX = lerp(-2.15, -0.6, e);
+      p.shLX = lerp(-0.92, -1.2, e); break;
+    case 'headkick':
+      p.hipRX = lerp(0.18, -1.72, e); p.hipRZ = lerp(-0.06, -0.30, e);
+      p.kneeR = lerp(0.38, 0.04, e); p.torsoY = lerp(0.30, -0.7, e);
+      p.torsoZ = -0.42 * e; p.pivotY = -0.95 * e; p.hipsY += 0.05 * e;
+      p.shRX = lerp(-0.92, -0.05, e); p.elRX = lerp(-2.15, -0.5, e);
+      p.shLX = lerp(-0.92, -1.25, e); p.headX = 0.12 - 0.2 * e; break;
+    case 'teep': {
+      const chamber = Math.sin(Math.min(1, Math.max(0, p * 1.6)) * Math.PI) ;
+      p.hipLX = lerp(-0.28, -1.38, e); p.kneeL = lerp(0.34, 0.05, e) + chamber * (1 - e) * 1.1;
+      p.torsoX = lerp(0.14, -0.08, e); p.torsoY = lerp(0.30, 0.12, e);
+      p.hipsZ = -0.06 * e; p.shLX = lerp(-0.92, -0.4, e); p.elLX = lerp(-2.05, -1.2, e);
+      break;
+    }
+  }
+  return p;
+}
+function applyPose(m, p) {
+  m.hips.position.y = p.hipsY; m.body.position.z = p.hipsZ;
+  m.torso.rotation.set(p.torsoX, p.torsoY, p.torsoZ);
+  m.head.rotation.x = p.headX;
+  m.shL.rotation.set(p.shLX, 0, p.shLZ); m.elL.rotation.x = p.elLX;
+  m.shR.rotation.set(p.shRX, 0, p.shRZ); m.elR.rotation.x = p.elRX;
+  m.hipL.rotation.set(p.hipLX, 0, p.hipLZ); m.kneeL.rotation.x = p.kneeL;
+  m.hipR.rotation.set(p.hipRX, 0, p.hipRZ); m.kneeR.rotation.x = p.kneeR;
+  m.facing.rotation.y = m.baseFacingY + p.pivotY;
+  m.tilt.rotation.z = p.leanZ; m.tilt.rotation.x = p.fallX;
+}
+
+/* ---------------- fighters & fight state ---------------- */
+function makeFighter(isPlayer, cfg) {
+  return { isPlayer, cfg, hp: 100, maxHp: 100, stamina: 100, leg: 100,
+    action: null, buffered: null, blocking: false, blockStart: -9,
+    dodgeT: 0, dodgeDir: 0, duckT: 0, hitT: 0, staggerT: 0, downT: 0,
+    knockdowns: 0, score: 0, combo: 0, comboT: 0, history: [],
+    counterT: 0, aiT: 1, aiState: 'idle', teleT: 0, teleMove: null, feinting: false,
+    x: 0, baseX: 0, recoil: 0, dead: false, won: false, lastDodgeDir: 0, sameDodge: 0 };
+}
+let P = makeFighter(true, PLAYER_CFG);
+let O = makeFighter(false, L.OPPONENTS[0]);
+
+const G = {
+  screen: 'menu', paused: false, oppIndex: 0, oppCfg: L.OPPONENTS[0],
+  endless: false, streak: 0, round: 1, timer: 60, phase: 'idle',
+  phaseT: 0, distance: 2.0, time: 0, timeScale: 1, slowmoT: 0,
+  shake: 0, camPush: 0, count: 0, countT: 0, downFighter: null,
+  mash: 0, result: null, hintStep: 0, frameAvg: 16, qualityLevel: 0,
+  stats: { landed: 0, taken: 0, bestCombo: 0, counters: 0 }
+};
+
+function fighterMesh(f) { return f.isPlayer ? playerMesh : oppMesh; }
+function opponentOf(f) { return f.isPlayer ? O : P; }
+
+function resetFighter(f, cfg, hp) {
+  const keep = f.isPlayer;
+  Object.assign(f, makeFighter(keep, cfg));
+  f.hp = f.maxHp = hp;
+}
+function startFight(oppCfg, oppIndex, endless, streak) {
+  G.oppCfg = oppCfg; G.oppIndex = oppIndex; G.endless = !!endless; G.streak = streak || 0;
+  scene.remove(oppMesh.root);
+  oppMesh = buildBoxer(oppCfg); oppMesh.baseFacingY = 0; scene.add(oppMesh.root);
+  playerMesh.baseFacingY = Math.PI;
+  resetFighter(P, PLAYER_CFG, 100);
+  resetFighter(O, oppCfg, oppCfg.hp);
+  P.baseX = -0.38; O.baseX = 0.18; P.x = P.baseX; O.x = O.baseX;
+  G.round = 1; G.timer = 60; G.distance = 2.1; G.phase = 'banner'; G.phaseT = 1.5;
+  G.result = null; G.downFighter = null; G.timeScale = 1; G.slowmoT = 0;
+  G.stats = { landed: 0, taken: 0, bestCombo: 0, counters: 0 };
+  G.hintStep = save.seenHelp ? 99 : 0;
+  showScreen(null);
+  $('hud').classList.remove('hidden'); $('controls').classList.remove('hidden');
+  $('o-name').textContent = oppCfg.name;
+  banner('الجولة 1', 1300); AudioSys.ensure(); AudioSys.bell();
+  updateHUD();
+}
+
+/* extension curve: fast out, brief hold, direct return (no rebound) */
+function extensionAt(action) {
+  const total = action.startup + action.active + action.recover;
+  const p = clamp(action.t / total, 0, 1);
+  const outEnd = action.startup / total, holdEnd = (action.startup + action.active) / total;
+  if (p < outEnd) {
+    const u = p / outEnd; /* wind-up dip, then snap out to impact */
+    return u < 0.4 ? -0.38 * Math.sin(u / 0.4 * Math.PI / 2)
+                   : lerp(-0.38, 1, easeOut((u - 0.4) / 0.6));
+  }
+  if (p < holdEnd) return 1;
+  return 1 - easeInOut((p - holdEnd) / (1 - holdEnd));
+}
+function startMove(f, move) {
+  const m = L.MOVES[move];
+  const speedMul = (f.isPlayer ? 1 : f.cfg.speed) *
+    L.legSpeedFactor(f.leg) * L.staminaSpeedFactor(f.stamina);
+  const flow = f.isPlayer ? L.flowRecoverMul(f.history, move) : 1;
+  f.action = { move, t: 0, struck: false,
+    startup: m.startup / speedMul, active: m.active / speedMul,
+    recover: m.recover * flow / speedMul };
+  f.stamina = clamp(f.stamina - m.stamina, 0, 100);
+  f.history.push(move); if (f.history.length > 4) f.history.shift();
+  f.blocking = false;
+  if (move === 'jab' || move === 'cross') G.distance = Math.max(0.85, G.distance - 0.10);
+  if (!f.isPlayer) { /* player may react-block/check */
+    maybePlayerAutoReact(move);
+  } else {
+    maybeOpponentReact(move);
+  }
+}
+function tryMove(f, move) {
+  if (G.phase !== 'fight' || G.paused || f.dead || f.downT > 0 || f.staggerT > 0) return false;
+  if (f.action) {
+    const total = f.action.startup + f.action.active + f.action.recover;
+    if (f.action.t > total * 0.55) { f.buffered = move; return true; }
+    return false;
+  }
+  if (f.dodgeT > 0 || f.duckT > 0) { f.buffered = move; return true; }
+  startMove(f, move); return true;
+}
+function doDodge(f, dir) { /* dir -1 screen-left, +1 screen-right */
+  if (G.phase !== 'fight' || G.paused || f.dead || f.downT > 0 || f.action) return;
+  const dur = 0.42 / (L.legSpeedFactor(f.leg) * L.staminaSpeedFactor(f.stamina));
+  f.dodgeT = dur; f.dodgeDur = dur; f.dodgeDir = dir;
+  f.stamina = clamp(f.stamina - 4, 0, 100); f.blocking = false;
+  if (f.isPlayer) {
+    if (dir === f.lastDodgeDir) f.sameDodge++; else { f.sameDodge = 0; f.lastDodgeDir = dir; }
+  }
+}
+function doDuck(f) {
+  if (G.phase !== 'fight' || G.paused || f.dead || f.downT > 0 || f.action) return;
+  f.duckT = 0.42; f.blocking = false; f.stamina = clamp(f.stamina - 3, 0, 100);
+}
+function setBlock(f, on) {
+  if (f.dead || f.downT > 0) { f.blocking = false; return; }
+  if (on && !f.blocking && !f.action && f.dodgeT <= 0) {
+    f.blocking = true; f.blockStart = G.time;
+  } else if (!on) f.blocking = false;
+}
+
+/* opponent reaction to player move: block / check / dodge / counter prep */
+function maybeOpponentReact(move) {
+  if (O.action || O.downT > 0 || O.staggerT > 0 || G.phase !== 'fight' || O.cfg.noReact) return;
+  const m = L.MOVES[move];
+  if (G.distance > m.range + 0.25) return;
+  const roll = Math.random();
+  if (m.height === 'low' && roll < O.cfg.check) {
+    setTimeout(() => { if (G.phase === 'fight') { O.blocking = false; setBlock(O, true); } }, 60);
+    O.aiHoldBlock = 0.45;
+  } else if (roll < O.cfg.block) {
+    setBlock(O, true); O.aiHoldBlock = 0.5;
+  } else if (m.height === 'high' && roll < O.cfg.block + 0.10 + G.oppIndex * 0.015) {
+    doDuck(O);
+  }
+}
+function maybePlayerAutoReact() { /* player reacts manually — skill */ }
+
+function strikeImpact(att, move) {
+  const def = opponentOf(att), m = L.MOVES[move];
+  let dodging = def.dodgeT > 0.01;
+  /* later opponents read repeated same-direction dodges */
+  if (!att.isPlayer && dodging && P.sameDodge >= 2 && Math.random() < (O.cfg.feint || 0)) {
+    dodging = false; banner('قرأ مراوغتك!', 700);
+  }
+  const out = L.resolveStrike(move,
+    { stamina: att.stamina, counter: att.counterT > 0 },
+    { blocking: def.blocking, blockAge: G.time - def.blockStart,
+      dodging, ducking: def.duckT > 0.01 },
+    G.distance, att.isPlayer ? 1 : att.cfg.power);
+  const defMesh = fighterMesh(def);
+  const hitPos = new THREE.Vector3();
+  (m.height === 'low' ? defMesh.hipL : defMesh.head).getWorldPosition(hitPos);
+  hitPos.y += m.height === 'low' ? -0.35 : 0.1;
+
+  if (out.result === 'whiff' || out.result === 'dodged' || out.result === 'ducked') {
+    AudioSys.whiff();
+    if (!att.isPlayer && (out.result === 'dodged' || out.result === 'ducked') && G.phase === 'fight') {
+      P.counterT = 1.25; flashCounter();
+    }
+    if (att.isPlayer) P.combo = 0;
+    return;
+  }
+  if (out.checked) {
+    att.leg = clamp(att.leg - out.attLegDmg, 0, 100);
+    att.staggerT = Math.max(att.staggerT, 0.35); att.recoil = 0.6;
+    spawnBurst(hitPos, 10, 1.6, 0xfde68a); AudioSys.blockSnd();
+    if (def.isPlayer) { banner('تشيك! 🦵', 800); G.stats.counters++; }
+    if (att.isPlayer) { banner('صدّ ركلتك!', 800); vibrate(40); }
+    updateHUD(); return;
+  }
+  def.hp = clamp(def.hp - out.dmg, 0, def.maxHp);
+  def.leg = clamp(def.leg - out.legDmg, 0, 100);
+  def.stamina = clamp(def.stamina - out.defStaminaDrain, 0, 100);
+  G.distance = clamp(G.distance + out.push, 0.85, 3.1);
+  const heavy = move === 'headkick' || move === 'bodykick' || out.counter;
+  if (out.result === 'hit') {
+    def.hitT = heavy ? 0.42 : 0.26; def.recoil = heavy ? 1 : 0.55;
+    if (def.action && (heavy || move === 'teep')) def.action = null; /* interrupted */
+    if (def.teleMove) { def.teleMove = null; def.teleT = 0; }
+    spawnBurst(hitPos, heavy ? 26 : 14, heavy ? 2.6 : 1.8, 0xffffff);
+    AudioSys.hit(heavy);
+    G.shake = Math.max(G.shake, heavy ? 0.16 : 0.07);
+    if (out.counter) { G.camPush = 1; }
+    att.combo++; att.comboT = 2.5;
+    att.score += out.dmg + (out.counter ? 6 : 0);
+    if (att.isPlayer) {
+      G.stats.landed++; G.stats.bestCombo = Math.max(G.stats.bestCombo, att.combo);
+      if (out.counter) G.stats.counters++;
+      showCombo(att.combo); vibrate(heavy ? 45 : 18);
+      hintAdvance(move);
+    } else { G.stats.taken++; vibrate(heavy ? 90 : 45); flashScreen(heavy ? 0.22 : 0.10); }
+    if (move === 'teep') AudioSys.roar(false);
+  } else { /* blocked */
+    spawnBurst(hitPos, 7, 1.2, 0xfde68a); AudioSys.blockSnd();
+    def.recoil = Math.max(def.recoil, 0.25);
+    if (att.isPlayer) vibrate(10);
+  }
+  att.counterT = 0;
+  updateHUD();
+  if (def.hp <= 0 && G.phase === 'fight') knockdown(def);
+}
+
+function knockdown(f) {
+  f.knockdowns++; f.action = null; f.blocking = false; f.teleMove = null;
+  opponentOf(f).score += 15;
+  G.downFighter = f; G.phase = 'count'; G.count = 0; G.countT = 0; G.mash = 0;
+  f.downT = 999;
+  G.slowmoT = 0.75; G.camPush = 1.4; G.shake = 0.22;
+  AudioSys.roar(true); AudioSys.hit(true);
+  banner('سقوط! 💥', 1100);
+  flashScreen(0.3); vibrate([80, 40, 120]);
+  updateHUD();
+}
+function endFight(winner, reason) {
+  G.phase = 'over'; G.result = { winner, reason };
+  P.won = winner === 'player'; O.won = winner === 'opponent';
+  if (winner === 'player') { AudioSys.roar(true); }
+  setTimeout(() => showResult(winner, reason), 1600);
+}
+
+/* ---------------- opponent AI ---------------- */
+function pickWeighted(weights) {
+  let total = 0; for (const k in weights) total += weights[k];
+  let r = Math.random() * total;
+  for (const k in weights) { r -= weights[k]; if (r <= 0) return k; }
+  return 'jab';
+}
+function updateAI(dt) {
+  if (G.phase !== 'fight' || O.downT > 0 || O.dead) return;
+  if (O.aiHoldBlock > 0) { O.aiHoldBlock -= dt; if (O.aiHoldBlock <= 0) O.blocking = false; }
+  if (O.teleMove) {
+    O.teleT -= dt;
+    if (O.teleT <= 0) {
+      const mv = O.teleMove; O.teleMove = null;
+      if (O.feinting) {
+        O.feinting = false;
+        O.teleMove = pickWeighted(O.cfg.weights);
+        O.teleT = O.cfg.telegraph * 0.55;
+      } else if (!O.action && O.staggerT <= 0) startMove(O, mv);
+    }
+    return;
+  }
+  if (O.action || O.staggerT > 0 || O.dodgeT > 0 || O.duckT > 0) return;
+  O.aiT -= dt;
+  /* distance management */
+  const desired = O.cfg.style.includes('ساق') ? 1.95 : 1.55;
+  if (G.distance > desired + 0.25) G.distance = Math.max(desired, G.distance - dt * 0.55 * O.cfg.speed);
+  else if (G.distance < desired - 0.45 && Math.random() < dt * 0.8) G.distance += dt * 0.4;
+  O.x += (P.x + 0.55 - O.x) * Math.min(1, dt * 1.4); /* track player laterally */
+  if (O.aiT > 0) return;
+  const tired = O.stamina < 25;
+  O.aiT = (tired ? 0.85 : 0.42) / O.cfg.aggression * (0.7 + Math.random() * 0.7);
+  const roll = Math.random();
+  if (G.distance > 2.35) { /* too far: close in or long kick */
+    if (roll < 0.4) { O.teleMove = roll < 0.2 ? 'teep' : 'lowkick'; O.teleT = O.cfg.telegraph; }
+    return;
+  }
+  if (roll < 0.10 && O.stamina > 30) { doDodge(O, Math.random() < 0.5 ? -1 : 1); return; }
+  if (roll < 0.16) { setBlock(O, true); O.aiHoldBlock = 0.55; return; }
+  let mv = pickWeighted(O.cfg.weights);
+  if (G.distance > L.MOVES[mv].range) mv = G.distance > 2.0 ? 'teep' : 'lowkick';
+  if (O.stamina < L.MOVES[mv].stamina + 8) mv = 'jab';
+  O.feinting = Math.random() < (O.cfg.feint || 0);
+  O.teleMove = mv; O.teleT = O.cfg.telegraph * (0.9 + Math.random() * 0.3);
+  /* combo follow-up */
+  O.comboLeft = Math.max(0, (O.cfg.combo || 1) - 1);
+}
+function aiComboFollow() {
+  if (O.comboLeft > 0 && G.phase === 'fight' && O.hp > 0 && Math.random() < 0.75) {
+    O.comboLeft--;
+    O.teleMove = pickWeighted(O.cfg.weights);
+    O.teleT = Math.max(0.16, O.cfg.telegraph * 0.45);
+    O.feinting = false;
+  }
+}
+
+/* ---------------- per-fighter update + pose ---------------- */
+function updateFighter(f, dt) {
+  const m = fighterMesh(f);
+  /* timers */
+  if (f.dodgeT > 0) f.dodgeT -= dt;
+  if (f.duckT > 0) f.duckT -= dt;
+  if (f.hitT > 0) f.hitT -= dt;
+  if (f.staggerT > 0) f.staggerT -= dt;
+  if (f.counterT > 0) f.counterT -= dt;
+  if (f.comboT > 0) { f.comboT -= dt; if (f.comboT <= 0) f.combo = 0; }
+  f.recoil = Math.max(0, f.recoil - dt * 3.2);
+  /* stamina regen (not while blocking/attacking) */
+  if (!f.action && !f.blocking && f.downT <= 0)
+    f.stamina = clamp(f.stamina + dt * (f.dodgeT > 0 || f.duckT > 0 ? 4 : 11), 0, 100);
+  if (f.blocking) f.stamina = clamp(f.stamina - dt * 5, 0, 100);
+  if (f.blocking && f.stamina <= 0) f.blocking = false;
+
+  /* action progression */
+  if (f.action) {
+    const a = f.action; a.t += dt;
+    if (!a.struck && a.t >= a.startup) { a.struck = true; strikeImpact(f, a.move); }
+    if (a.t >= a.startup + a.active + a.recover) {
+      f.action = null;
+      if (f.buffered && G.phase === 'fight') { const b = f.buffered; f.buffered = null; startMove(f, b); }
+      else if (!f.isPlayer) aiComboFollow();
+    }
+  } else if (f.buffered && f.dodgeT <= 0 && f.duckT <= 0 && G.phase === 'fight') {
+    const b = f.buffered; f.buffered = null; startMove(f, b);
+  }
+
+  /* ---- pose ---- */
+  const p = basePose();
+  const bounceAmp = f.downT > 0 ? 0 : 0.028 * L.legSpeedFactor(f.leg);
+  const bounce = Math.abs(Math.sin(G.time * 5.2 + (f.isPlayer ? 0 : 1.7))) * bounceAmp;
+  p.hipsY += bounce;
+  const limp = (100 - f.leg) / 100;
+  if (limp > 0.35 && f.downT <= 0) { /* visible limp */
+    p.hipsY -= Math.max(0, Math.sin(G.time * 5.2)) * 0.035 * limp;
+    p.leanZ += 0.06 * limp; p.kneeR += 0.15 * limp;
+  }
+  if (f.won) {
+    p.shLX = -2.95; p.shRX = -2.95; p.elLX = -0.25; p.elRX = -0.25;
+    p.hipsY += Math.abs(Math.sin(G.time * 6)) * 0.07; p.headX = -0.25;
+  } else if (f.downT > 0) {
+    const fall = clamp((f.fallP || 0), 0, 1);
+    p.fallX = (f.isPlayer ? 1 : -1) * fall * Math.PI / 2 * 0.96;
+    p.hipsY = lerp(0.98, 0.22, fall);
+    p.shLX = lerp(-0.92, -2.4, fall); p.shRX = lerp(-0.92, -0.4, fall);
+    p.elLX = -0.4; p.elRX = -0.3; p.kneeL = 0.5; p.kneeR = 0.25;
+    p.torsoX = lerp(0.14, 0, fall);
+  } else if (f.action) {
+    const total = f.action.startup + f.action.active + f.action.recover;
+    movePose(f.action.move, extensionAt(f.action), p);
+    p._phase = f.action.t / total;
+  } else if (f.teleMove) {
+    const w = clamp(1 - f.teleT / Math.max(0.01, f.cfg.telegraph || 0.45), 0, 1);
+    movePose(f.teleMove, -0.42 * easeOut(w), p);
+  } else if (f.blocking) {
+    p.shLX = -1.08; p.shLZ = 0.38; p.elLX = -2.35;
+    p.shRX = -1.08; p.shRZ = -0.38; p.elRX = -2.4;
+    p.headX = 0.28; p.hipsY -= 0.05; p.torsoX = 0.22;
+    if (G.time - f.blockStart < 0.3) p.kneeL += 0.85, p.hipLX = -0.75; /* check-ready leg raise */
+  } else if (f.duckT > 0) {
+    const d = Math.sin(clamp(1 - f.duckT / 0.42, 0, 1) * Math.PI);
+    p.hipsY -= 0.36 * d; p.torsoX += 0.5 * d; p.kneeL += 0.8 * d; p.kneeR += 0.8 * d;
+    p.headX += 0.2 * d;
+  } else if (f.staggerT > 0) {
+    p.leanZ += Math.sin(G.time * 13) * 0.13; p.shLX = -0.35; p.shRX = -0.3;
+    p.elLX = -0.8; p.elRX = -0.7; p.headX = 0.35;
+  }
+  if (f.dodgeT > 0 && f.downT <= 0) {
+    const d = Math.sin(clamp(1 - f.dodgeT / (f.dodgeDur || 0.42), 0, 1) * Math.PI);
+    p.leanZ += (f.isPlayer ? 1 : -1) * f.dodgeDir * 0.42 * d;
+    p.hipsY -= 0.09 * d; p.torsoZ += f.dodgeDir * 0.2 * d;
+  }
+  if (f.recoil > 0 && f.downT <= 0) {
+    p.torsoX -= 0.34 * f.recoil; p.headX -= 0.45 * f.recoil; p.hipsZ -= 0.08 * f.recoil;
+  }
+  applyPose(m, p);
+
+  /* ---- placement ---- */
+  let x = f.x, z = f.isPlayer ? G.distance / 2 : -G.distance / 2;
+  if (f.dodgeT > 0) {
+    const d = Math.sin(clamp(1 - f.dodgeT / (f.dodgeDur || 0.42), 0, 1) * Math.PI);
+    x += f.dodgeDir * 0.55 * d;
+  }
+  if (G.phase === 'corner') { x = f.isPlayer ? 2.2 : -2.2; z = f.isPlayer ? 2.2 : -2.2; }
+  m.root.position.set(x, CANVAS_Y, z);
+  m.blob.material.opacity = f.downT > 0 ? 0.2 : 0.32;
+  /* telegraph glow */
+  if (!f.isPlayer) {
+    const on = !!f.teleMove && G.phase === 'fight';
+    teleRing.position.set(x, CANVAS_Y + 0.02, z);
+    teleRing.material.opacity += ((on ? 0.75 : 0) - teleRing.material.opacity) * Math.min(1, dt * 14);
+    const s = on ? 1 + Math.sin(G.time * 18) * 0.08 : 1;
+    teleRing.scale.set(s, s, 1);
+    m.gloveMat.emissive = m.gloveMat.emissive || new THREE.Color(0);
+    m.gloveMat.emissive.setHex(on ? 0x7c2d12 : 0x000000);
+  }
+}
+
+/* ---------------- HUD / banners ---------------- */
+function updateHUD() {
+  $('p-hp').style.width = clamp(P.hp / P.maxHp * 100, 0, 100) + '%';
+  $('o-hp').style.width = clamp(O.hp / O.maxHp * 100, 0, 100) + '%';
+  $('p-st').style.width = P.stamina + '%'; $('o-st').style.width = O.stamina + '%';
+  $('p-leg').style.width = P.leg + '%'; $('o-leg').style.width = O.leg + '%';
+  $('p-kd').textContent = P.knockdowns ? 'سقوط ×' + P.knockdowns : '';
+  $('o-kd').textContent = O.knockdowns ? 'سقوط ×' + O.knockdowns : '';
+  $('round-label').textContent = 'الجولة ' + G.round + (G.endless ? ' · سلسلة ' + (G.streak + 1) : '');
+  document.querySelectorAll('#round-pips i').forEach((el, i) =>
+    el.classList.toggle('on', i < G.round));
+}
+let bannerTimer = null;
+function banner(text, ms) {
+  const b = $('banner'); b.textContent = text; b.classList.remove('hidden');
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => b.classList.add('hidden'), ms || 1000);
+}
+let comboTimer = null;
+function showCombo(n) {
+  if (n < 3) return;
+  const c = $('combo');
+  c.textContent = n >= 8 ? 'وحش! كومبو ×' + n + ' 🔥' : n >= 5 ? 'رائع! كومبو ×' + n : 'كومبو ×' + n + '!';
+  c.classList.remove('hidden');
+  clearTimeout(comboTimer); comboTimer = setTimeout(() => c.classList.add('hidden'), 1100);
+  if (n >= 5) AudioSys.roar(false);
+}
+let counterTimer = null;
+function flashCounter() {
+  const c = $('counter-flash'); c.classList.remove('hidden');
+  clearTimeout(counterTimer); counterTimer = setTimeout(() => c.classList.add('hidden'), 650);
+}
+function flashScreen(a) {
+  const f = $('flash'); f.style.transition = 'none'; f.style.opacity = a;
+  requestAnimationFrame(() => { f.style.transition = 'opacity .35s'; f.style.opacity = 0; });
+}
+const HINTS = ['اضغط «لكمة يسار» ثم «لكمة يمين» 👊', 'الحين «ركلة ساق» — كومبو كيك بوكسينغ كامل 🦵',
+  'لما يلمع الخصم بيضرب — راوغ ◀ ▶ أو اصدّ!', 'بعد المراوغة اضرب بسرعة = كونتر!'];
+function hintAdvance() {
+  if (G.hintStep >= HINTS.length) { $('hint').classList.add('hidden'); return; }
+  G.hintStep++;
+  if (G.hintStep >= HINTS.length) {
+    $('hint').classList.add('hidden'); save.seenHelp = true; persist();
+  } else { $('hint').textContent = HINTS[G.hintStep]; $('hint').classList.remove('hidden'); }
+}
+function showHint() {
+  if (G.hintStep < HINTS.length) {
+    $('hint').textContent = HINTS[G.hintStep]; $('hint').classList.remove('hidden');
+  }
+}
+
+/* ---------------- screens ---------------- */
+const SCREENS = ['menu', 'select', 'intro', 'help', 'settings', 'pause', 'result'];
+function showScreen(name) {
+  G.screen = name || 'fight';
+  SCREENS.forEach(s => $('screen-' + s).classList.toggle('hidden', s !== name));
+  if (name) { $('hud').classList.add('hidden'); $('controls').classList.add('hidden'); }
+  if (name === 'menu') refreshMenu();
+  if (name === 'select') refreshSelect();
+  if (name === 'settings') refreshSettings();
+}
+function refreshMenu() {
+  $('menu-stats').textContent = 'فوز ' + save.wins + ' · خسارة ' + save.losses +
+    (save.endlessBest ? ' · أفضل سلسلة لانهائية: ' + save.endlessBest : '');
+  const eb = $('btn-endless');
+  eb.disabled = !save.endlessUnlocked;
+  $('endless-note').textContent = save.endlessUnlocked ? '' : '(اهزم السبعة أولًا 🔒)';
+  const next = Math.min(6, save.beaten.length);
+  $('btn-start').textContent = save.beaten.length >= 7 ? 'العب ضد الملك 👑' :
+    'ابدأ القتال — ضد ' + L.OPPONENTS[next].name;
+}
+function refreshSelect() {
+  const grid = $('opp-grid'); grid.innerHTML = '';
+  L.OPPONENTS.forEach((o, i) => {
+    const locked = i + 1 > save.unlocked;
+    const card = document.createElement('button');
+    card.className = 'opp-card' + (locked ? ' locked' : '');
+    const hex = '#' + o.shorts.toString(16).padStart(6, '0');
+    card.innerHTML = '<div class="opp-swatch" style="background:' + hex + '"></div>' +
+      '<div class="nm">' + (locked ? '؟؟؟' : o.name) + '</div>' +
+      '<div class="st">' + (locked ? 'اهزم اللي قبله عشان يفتح' : o.style) + '</div>' +
+      '<div class="meta">' + (locked ? '🔒 مقفل' : o.record) +
+      (save.beaten.includes(i) ? ' · <span class="done">مهزوم ✓</span>' : '') + '</div>';
+    if (!locked) card.addEventListener('click', () => showIntro(i));
+    grid.appendChild(card);
+  });
+}
+let pendingOpp = 0;
+function showIntro(i) {
+  pendingOpp = i;
+  const o = L.OPPONENTS[i];
+  $('intro-name').textContent = o.name;
+  $('intro-style').textContent = o.style;
+  $('intro-record').textContent = 'سجله: ' + o.record;
+  const bars = v => '▰'.repeat(Math.round(clamp(v, 0, 5))) + '▱'.repeat(5 - Math.round(clamp(v, 0, 5)));
+  $('intro-stats').innerHTML =
+    '<div>القوة<b>' + bars(o.power * 3.4) + '</b></div>' +
+    '<div>السرعة<b>' + bars(o.speed * 3.2) + '</b></div>' +
+    '<div>التحمل<b>' + bars(o.hp / 32) + '</b></div>' +
+    '<div>الدفاع<b>' + bars((o.block + o.check) * 4.5) + '</b></div>';
+  showScreen('intro');
+}
+function refreshSettings() {
+  $('tgl-sound').setAttribute('aria-pressed', String(save.sound));
+  $('tgl-vibration').setAttribute('aria-pressed', String(save.vibration));
+}
+function showResult(winner, reason) {
+  if (G.phase !== 'over') return;
+  const won = winner === 'player';
+  $('result-title').textContent = won ? 'فوز! 🏆' : winner === 'draw' ? 'تعادل' : 'خسارة';
+  $('result-title').style.color = won ? '#fbbf24' : '#f4f4f5';
+  let sub = reason === 'ko' ? 'بالضربة القاضية!' : reason === 'decision' ? 'بقرار الحكام بالنقاط' : '';
+  if (G.endless) sub += (sub ? ' · ' : '') + 'السلسلة: ' + (won ? G.streak + 1 : G.streak) +
+    ' · الأفضل: ' + save.endlessBest;
+  else if (won && G.oppIndex < 6) sub += ' — فتحت خصم جديد: ' + L.OPPONENTS[G.oppIndex + 1].name;
+  else if (won && G.oppIndex === 6) sub += ' — أنت البطل! فتح الوضع اللانهائي 🔥';
+  $('result-sub').textContent = sub;
+  $('result-stats').innerHTML = 'ضربات وصلت: ' + G.stats.landed + ' · تلقيت: ' + G.stats.taken +
+    '<br>أفضل كومبو: ×' + Math.max(1, G.stats.bestCombo) + ' · كونترات: ' + G.stats.counters +
+    '<br>نقاطك ' + Math.round(P.score) + ' — نقاطه ' + Math.round(O.score);
+  $('btn-next').textContent = G.endless ? (won ? 'الخصم التالي في السلسلة' : 'حاول من جديد') :
+    won && G.oppIndex < 6 ? 'الخصم التالي: ' + L.OPPONENTS[G.oppIndex + 1].name : 'العب مرة ثانية';
+  $('controls').classList.add('hidden');
+  showScreen('result');
+  /* keep HUD visible behind result */
+  $('hud').classList.remove('hidden');
+}
+function recordResult(winner) {
+  if (winner === 'player') {
+    save = L.applyWin(save, G.endless ? null : G.oppIndex, G.endless ? G.streak + 1 : null);
+  } else if (winner === 'opponent') {
+    save.losses++;
+    if (G.endless) save.endlessBest = Math.max(save.endlessBest, G.streak);
+  }
+  persist();
+}
+
+/* ---------------- input ---------------- */
+const ACTIONS = {
+  jab: () => tryMove(P, 'jab'), cross: () => tryMove(P, 'cross'),
+  lowkick: () => tryMove(P, 'lowkick'), bodykick: () => tryMove(P, 'bodykick'),
+  headkick: () => tryMove(P, 'headkick'), teep: () => tryMove(P, 'teep'),
+  dodgeL: () => doDodge(P, -1), dodgeR: () => doDodge(P, 1),
+  duck: () => doDuck(P)
+};
+document.querySelectorAll('.ctl').forEach(btn => {
+  const act = btn.dataset.act;
+  const down = e => {
+    e.preventDefault(); AudioSys.ensure();
+    btn.classList.add('pressed');
+    if (G.phase === 'count' && G.downFighter === P) G.mash++;
+    if (act === 'block') setBlock(P, true);
+    else if (ACTIONS[act]) ACTIONS[act]();
+  };
+  const up = e => {
+    e.preventDefault(); btn.classList.remove('pressed');
+    if (act === 'block') setBlock(P, false);
+  };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', up);
+  btn.addEventListener('pointercancel', up);
+  btn.addEventListener('pointerleave', up);
+  btn.addEventListener('contextmenu', e => e.preventDefault());
+});
+/* gestures on canvas: tap sides punch, swipe dodge/duck/teep, hold block */
+let gesture = null;
+canvas.addEventListener('pointerdown', e => {
+  AudioSys.ensure();
+  gesture = { x: e.clientX, y: e.clientY, t: performance.now(), hold: null };
+  gesture.hold = setTimeout(() => { if (gesture) { setBlock(P, true); gesture.blocked = true; } }, 260);
+  if (G.phase === 'corner') skipCorner();
+  if (G.phase === 'count' && G.downFighter === P) G.mash++;
+});
+canvas.addEventListener('pointermove', e => {
+  if (!gesture || gesture.done) return;
+  const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
+  if (Math.abs(dx) > 42 || Math.abs(dy) > 42) {
+    clearTimeout(gesture.hold); gesture.done = true;
+    if (Math.abs(dx) > Math.abs(dy)) doDodge(P, dx > 0 ? 1 : -1);
+    else if (dy > 0) doDuck(P);
+    else tryMove(P, 'teep');
+  }
+});
+canvas.addEventListener('pointerup', e => {
+  if (!gesture) return;
+  clearTimeout(gesture.hold);
+  if (gesture.blocked) setBlock(P, false);
+  else if (!gesture.done && performance.now() - gesture.t < 250 && G.phase === 'fight')
+    tryMove(P, e.clientX < innerWidth / 2 ? 'jab' : 'cross');
+  gesture = null;
+});
+canvas.addEventListener('pointercancel', () => {
+  if (gesture) { clearTimeout(gesture.hold); if (gesture.blocked) setBlock(P, false); gesture = null; }
+});
+const KEYS = { j: 'jab', k: 'cross', u: 'lowkick', i: 'bodykick', o: 'headkick', l: 'teep' };
+addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'p' || k === 'escape') { togglePause(); return; }
+  if (G.phase === 'count' && G.downFighter === P) G.mash++;
+  if (KEYS[k]) tryMove(P, KEYS[k]);
+  else if (k === 'a' || k === 'arrowleft') doDodge(P, -1);
+  else if (k === 'd' || k === 'arrowright') doDodge(P, 1);
+  else if (k === 's' || k === 'arrowdown') doDuck(P);
+  else if (k === 'w' || k === 'arrowup') tryMove(P, 'teep');
+  else if (k === ' ') { e.preventDefault(); setBlock(P, true); }
+});
+addEventListener('keyup', e => { if (e.key === ' ') setBlock(P, false); });
+document.addEventListener('gesturestart', e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+/* UI wiring */
+function togglePause() {
+  if (!['fight', 'banner', 'corner'].includes(G.phase)) return;
+  G.paused = !G.paused;
+  if (G.paused) { $('screen-pause').classList.remove('hidden'); }
+  else { $('screen-pause').classList.add('hidden'); }
+}
+$('btn-pause').addEventListener('click', togglePause);
+$('btn-resume').addEventListener('click', togglePause);
+$('btn-restart').addEventListener('click', () => {
+  G.paused = false; $('screen-pause').classList.add('hidden');
+  startFight(G.oppCfg, G.oppIndex, G.endless, G.streak);
+});
+$('btn-quit').addEventListener('click', () => {
+  G.paused = false; G.phase = 'idle'; $('screen-pause').classList.add('hidden');
+  setupAttract(); showScreen('menu');
+});
+$('btn-start').addEventListener('click', () => {
+  AudioSys.ensure();
+  showIntro(save.beaten.length >= 7 ? 6 : Math.min(6, save.beaten.length));
+});
+$('btn-select').addEventListener('click', () => showScreen('select'));
+$('btn-endless').addEventListener('click', () => {
+  if (!save.endlessUnlocked) return;
+  startFight(L.endlessOpponent(0), -1, true, 0);
+});
+$('btn-help').addEventListener('click', () => showScreen('help'));
+$('btn-settings').addEventListener('click', () => showScreen('settings'));
+$('btn-fight').addEventListener('click', () => startFight(L.OPPONENTS[pendingOpp], pendingOpp, false, 0));
+document.querySelectorAll('[data-back]').forEach(b =>
+  b.addEventListener('click', () => showScreen('menu')));
+$('tgl-sound').addEventListener('click', () => {
+  save.sound = !save.sound; persist(); refreshSettings();
+  if (save.sound) { AudioSys.ensure(); AudioSys.bell(); }
+  else if (AudioSys.ctx) { AudioSys.ctx.close(); AudioSys.ctx = null; AudioSys.crowdGain = null; }
+});
+$('tgl-vibration').addEventListener('click', () => {
+  save.vibration = !save.vibration; persist(); refreshSettings(); vibrate(30);
+});
+$('btn-reset').addEventListener('click', () => {
+  if (confirm('متأكد؟ بينمسح كل تقدمك.')) {
+    save = L.parseSave(null); persist(); refreshSettings(); banner('انمسح التقدم', 900);
+  }
+});
+$('btn-rematch').addEventListener('click', () =>
+  startFight(G.oppCfg, G.oppIndex, G.endless, G.endless ? 0 : G.streak));
+$('btn-result-menu').addEventListener('click', () => { G.phase = 'idle'; setupAttract(); showScreen('menu'); });
+$('btn-next').addEventListener('click', () => {
+  if (G.endless) {
+    const s = G.result && G.result.winner === 'player' ? G.streak + 1 : 0;
+    startFight(L.endlessOpponent(s), -1, true, s);
+  } else if (G.result && G.result.winner === 'player' && G.oppIndex < 6) {
+    showIntro(G.oppIndex + 1);
+  } else startFight(G.oppCfg, G.oppIndex, false, 0);
+});
+function skipCorner() { if (G.phase === 'corner') G.phaseT = Math.min(G.phaseT, 0.01); }
+function setupAttract() {
+  scene.remove(oppMesh.root);
+  oppMesh = buildBoxer(L.OPPONENTS[Math.min(6, save.beaten.length)]);
+  oppMesh.baseFacingY = 0; scene.add(oppMesh.root);
+  playerMesh.baseFacingY = Math.PI;
+  resetFighter(P, PLAYER_CFG, 100);
+  resetFighter(O, L.OPPONENTS[0], 100);
+  P.baseX = -0.38; O.baseX = 0.18; P.x = P.baseX; O.x = O.baseX;
+  G.distance = 2.0;
+}
+
+/* ---------------- fight flow update ---------------- */
+function updateFlow(dt) {
+  if (G.phase === 'banner') {
+    G.phaseT -= dt;
+    if (G.phaseT <= 0) { G.phase = 'fight'; banner('قاتل! 🥊', 700); showHint(); }
+  } else if (G.phase === 'fight') {
+    G.timer -= dt;
+    if (G.timer <= 0) {
+      G.timer = 0; AudioSys.bell();
+      if (G.round >= 3) {
+        const w = L.decisionWinner(P.score, O.score);
+        recordResult(w); endFight(w, 'decision');
+      } else {
+        G.phase = 'corner'; G.phaseT = 5;
+        banner('نهاية الجولة ' + G.round + ' — لركنك!', 1600);
+        P.action = O.action = null; O.teleMove = null;
+        P.stamina = clamp(P.stamina + 45, 0, 100); O.stamina = clamp(O.stamina + 45, 0, 100);
+        P.leg = clamp(P.leg + 12, 0, 100); O.leg = clamp(O.leg + 12, 0, 100);
+        P.hp = clamp(P.hp + 6, 0, P.maxHp); O.hp = clamp(O.hp + 6, 0, O.maxHp);
+        updateHUD();
+      }
+    }
+    /* player steps in if too far and idle */
+    if (G.distance > 2.45 && !P.action) G.distance -= dt * 0.35;
+    updateAI(dt);
+  } else if (G.phase === 'corner') {
+    G.phaseT -= dt;
+    if (G.phaseT <= 0) {
+      G.round++; G.timer = 60; G.distance = 2.1; G.phase = 'banner'; G.phaseT = 1.2;
+      P.x = P.baseX; O.x = O.baseX;
+      banner('الجولة ' + G.round, 1100); AudioSys.bell(); updateHUD();
+    }
+  } else if (G.phase === 'count') {
+    const f = G.downFighter;
+    f.fallP = clamp((f.fallP || 0) + dt * 1.6, 0, 1);
+    G.countT += dt;
+    const interval = f.isPlayer ? Math.max(0.32, 0.58 - G.mash * 0.02) : 0.58;
+    if (G.countT >= interval) {
+      G.countT = 0; G.count++;
+      const cn = $('count-num');
+      cn.textContent = G.count; cn.classList.remove('hidden');
+      AudioSys.countBeep();
+      const outcome = L.knockdownOutcome(f.knockdowns);
+      const riseAt = outcome.ko ? 10 : 6 + (f.knockdowns - 1);
+      if (G.count >= riseAt) {
+        cn.classList.add('hidden');
+        if (outcome.ko) {
+          f.dead = true;
+          const winner = f.isPlayer ? 'opponent' : 'player';
+          recordResult(winner); endFight(winner, 'ko');
+        } else {
+          f.hp = outcome.getUpHp; f.downT = 0; f.fallP = 0; f.staggerT = 0.6;
+          f.stamina = clamp(f.stamina + 25, 0, 100);
+          G.phase = 'fight'; G.distance = 2.0; G.downFighter = null;
+          banner(f.isPlayer ? 'قمت! كمّل يا بطل 💪' : 'قام! انتبه', 1000);
+          AudioSys.roar(false); updateHUD();
+        }
+      }
+    }
+  }
+  const t = Math.max(0, Math.ceil(G.timer));
+  $('timer').textContent = Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+  $('timer').style.color = G.timer < 10 && G.phase === 'fight' ? '#f87171' : '#fff';
+  /* button cooldown states */
+  document.querySelectorAll('.ctl').forEach(btn => {
+    const act = btn.dataset.act;
+    const busy = !!P.action || P.downT > 0 || G.phase !== 'fight';
+    btn.classList.toggle('cooling', busy && act !== 'block');
+  });
+}
+
+/* ---------------- resize / quality ---------------- */
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, pixelRatioCap));
+  renderer.setSize(w, h);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+function autoQuality(frameMs) {
+  G.frameAvg = G.frameAvg * 0.95 + frameMs * 0.05;
+  if (G.frameAvg > 24 && G.qualityLevel < 2) {
+    G.qualityLevel++;
+    pixelRatioCap = G.qualityLevel === 1 ? 1.35 : 1.1;
+    if (G.qualityLevel === 2) renderer.shadowMap.enabled = false;
+    resize(); G.frameAvg = 16;
+  }
+}
+
+/* ---------------- main loop ---------------- */
+let lastT = performance.now(), running = true;
+document.addEventListener('visibilitychange', () => {
+  running = !document.hidden;
+  if (running) lastT = performance.now();
+});
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!running) return;
+  const frameMs = now - lastT;
+  let dt = Math.min(0.1, frameMs / 1000); lastT = now;
+  autoQuality(frameMs);
+  if (G.slowmoT > 0) { G.slowmoT -= dt; G.timeScale = 0.28; } else G.timeScale = 1;
+  const sdt = G.paused ? 0 : dt * G.timeScale;
+  G.time += sdt;
+  if (!G.paused) {
+    updateFlow(sdt);
+    updateFighter(P, sdt); updateFighter(O, sdt);
+    updateParticles(sdt);
+    crowd.material.opacity = 0.75 + Math.sin(G.time * 2.3) * 0.12;
+    flashes.material.opacity = Math.random() < 0.06 ? 0.9 : Math.max(0, flashes.material.opacity - dt * 6);
+    if (['fight', 'banner', 'corner', 'count'].includes(G.phase)) updateHUD();
+  }
+  /* camera: over player's shoulder, offset right; menu = slow drift */
+  const portrait = camera.aspect < 0.9;
+  let camPos, look;
+  if (G.screen === 'fight' || G.phase !== 'idle') {
+    const push = G.camPush; G.camPush = Math.max(0, G.camPush - dt * 1.6);
+    camPos = new THREE.Vector3(1.38 - push * 0.35, portrait ? 2.38 : 2.18,
+      (portrait ? 5.55 : 4.55) - push * 0.8);
+    look = new THREE.Vector3(-0.12, 1.42, -0.65);
+  } else {
+    const a = Math.sin(G.time * 0.07) * 0.35;
+    camPos = new THREE.Vector3(Math.sin(a) * 7.8, 3.6, Math.cos(a) * 7.8);
+    look = new THREE.Vector3(0, 1.35, 0);
+  }
+  if (G.shake > 0.001) {
+    camPos.x += (Math.random() - 0.5) * G.shake;
+    camPos.y += (Math.random() - 0.5) * G.shake;
+    G.shake *= Math.pow(0.0018, dt); /* fast direct decay, no rebound */
+  }
+  camera.position.lerp(camPos, Math.min(1, dt * 5));
+  camera.lookAt(look);
+  renderer.render(scene, camera);
+}
+setupAttract();
+showScreen('menu');
+requestAnimationFrame(frame);
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+/* QA hooks (used by tests/screenshots; harmless in production) */
+window.NG7B_QA = {
+  state: () => ({ screen: G.screen, phase: G.phase, round: G.round, timer: G.timer,
+    distance: G.distance, pHp: P.hp, oHp: O.hp, pSt: P.stamina, oSt: O.stamina,
+    pLeg: P.leg, oLeg: O.leg, pAction: P.action && P.action.move,
+    oAction: O.action && O.action.move, oTele: O.teleMove, oTeleT: O.teleT, pBlocking: P.blocking,
+    pDodge: P.dodgeT > 0, pDuck: P.duckT > 0, counter: P.counterT > 0,
+    pCombo: P.combo, pKD: P.knockdowns, oKD: O.knockdowns, count: G.count,
+    result: G.result, unlocked: save.unlocked, endlessUnlocked: save.endlessUnlocked }),
+  startFight: i => startFight(L.OPPONENTS[i || 0], i || 0, false, 0),
+  startEndless: s => startFight(L.endlessOpponent(s || 0), -1, true, s || 0),
+  skipBanner: () => { if (G.phase === 'banner') { G.phaseT = 0; } },
+  move: m => tryMove(P, m),
+  dodge: d => doDodge(P, d), duck: () => doDuck(P), block: on => setBlock(P, on),
+  oppMove: m => { O.teleMove = null; startMove(O, m); },
+  oppTelegraph: (m, t) => { O.teleMove = m; O.teleT = t || 0.5; },
+  setHp: (p, o) => { if (p != null) { P.hp = p; P.maxHp = Math.max(P.maxHp, p); } if (o != null) { O.hp = o; O.maxHp = Math.max(O.maxHp, o); } updateHUD(); },
+  setDistance: d => { G.distance = d; },
+  setTimer: t => { G.timer = t; },
+  setStamina: (p, o) => { if (p != null) P.stamina = p; if (o != null) O.stamina = o; },
+  freezeAI: v => { O.aiT = v ? 9999 : 0.5; },
+  noReact: () => { O.cfg = Object.assign({}, O.cfg, { block: 0, check: 0, feint: 0, noReact: true }); },
+  save: () => JSON.parse(JSON.stringify(save)),
+  setSave: s => { save = L.parseSave(s); persist(); refreshMenu(); }
+};
+const qaParam = new URLSearchParams(location.search).get('qa');
+if (qaParam === 'fight') { startFight(L.OPPONENTS[0], 0, false, 0); }

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#000"/>
+  <g stroke-linecap="round">
+    <line x1="56" y1="150" x2="456" y2="150" stroke="#dc2626" stroke-width="14"/>
+    <line x1="56" y1="205" x2="456" y2="205" stroke="#f8fafc" stroke-width="14"/>
+    <line x1="56" y1="360" x2="456" y2="360" stroke="#1d4ed8" stroke-width="14"/>
+  </g>
+  <g>
+    <ellipse cx="256" cy="262" rx="98" ry="108" fill="#dc2626"/>
+    <ellipse cx="330" cy="300" rx="42" ry="58" fill="#b91c1c" transform="rotate(-24 330 300)"/>
+    <ellipse cx="222" cy="218" rx="44" ry="34" fill="#f87171" opacity=".75"/>
+    <rect x="196" y="356" width="120" height="52" rx="14" fill="#f8fafc"/>
+  </g>
+  <text x="256" y="462" text-anchor="middle" font-family="system-ui,sans-serif"
+        font-size="54" font-weight="900" letter-spacing="6" fill="#e5e7eb">NG7</text>
+</svg>

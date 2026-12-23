@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>NG7 KICKBOXING</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="vignette"></div>
+<div id="flash"></div>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div class="hud-side" id="hud-player">
+    <div class="hud-name">أنت <span class="kd" id="p-kd"></span></div>
+    <div class="bar hp"><div class="fill" id="p-hp"></div></div>
+    <div class="bar st"><div class="fill" id="p-st"></div></div>
+    <div class="leg-row"><span>الساق</span><div class="bar leg"><div class="fill" id="p-leg"></div></div></div>
+  </div>
+  <div id="hud-center">
+    <div id="timer">1:00</div>
+    <div id="round-label">الجولة 1</div>
+    <div id="round-pips"><i></i><i></i><i></i></div>
+  </div>
+  <div class="hud-side" id="hud-opp">
+    <div class="hud-name"><span id="o-name">الظل</span> <span class="kd" id="o-kd"></span></div>
+    <div class="bar hp"><div class="fill" id="o-hp"></div></div>
+    <div class="bar st"><div class="fill" id="o-st"></div></div>
+    <div class="leg-row"><span>الساق</span><div class="bar leg"><div class="fill" id="o-leg"></div></div></div>
+  </div>
+  <button id="btn-pause" aria-label="إيقاف">❚❚</button>
+</div>
+
+<div id="combo" class="hidden"></div>
+<div id="counter-flash" class="hidden">كونتر!</div>
+<div id="count-num" class="hidden">1</div>
+<div id="banner" class="hidden"></div>
+<div id="hint" class="hidden"></div>
+
+<!-- Bottom control buttons: dir=ltr so dodge directions are screen-true -->
+<div id="controls" class="hidden" dir="ltr">
+  <div class="cluster" id="cluster-move">
+    <button class="ctl" data-act="dodgeL"><span class="ic">◀</span><span>مراوغة</span></button>
+    <button class="ctl" data-act="dodgeR"><span class="ic">▶</span><span>مراوغة</span></button>
+    <button class="ctl" data-act="duck"><span class="ic">▼</span><span>انحناء</span></button>
+    <button class="ctl hold" data-act="block"><span class="ic">⛨</span><span>صدّ</span></button>
+  </div>
+  <div class="cluster" id="cluster-strike">
+    <button class="ctl" data-act="jab"><span class="ic">👊</span><span>لكمة يسار</span></button>
+    <button class="ctl" data-act="cross"><span class="ic">👊</span><span>لكمة يمين</span></button>
+    <button class="ctl" data-act="lowkick"><span class="ic">🦵</span><span>ركلة ساق</span></button>
+    <button class="ctl" data-act="teep"><span class="ic">🦶</span><span>دفعة قدم</span></button>
+    <button class="ctl" data-act="bodykick"><span class="ic">💥</span><span>ركلة جسم</span></button>
+    <button class="ctl heavy" data-act="headkick"><span class="ic">🔥</span><span>ركلة رأس</span></button>
+  </div>
+</div>
+
+<!-- Screens -->
+<section id="screen-menu" class="screen">
+  <div class="menu-inner">
+    <div class="logo">NG7</div>
+    <div class="logo-sub">KICKBOXING</div>
+    <p class="tagline">كيك بوكسينغ حقيقي — لكمات، ركلات، وقلب ما يخاف</p>
+    <button class="btn primary" id="btn-start">ابدأ القتال</button>
+    <button class="btn" id="btn-select">الخصوم</button>
+    <button class="btn" id="btn-endless">الوضع اللانهائي <span id="endless-note"></span></button>
+    <div class="menu-row">
+      <button class="btn small" id="btn-help">كيف تلعب</button>
+      <button class="btn small" id="btn-settings">الإعدادات</button>
+    </div>
+    <div id="menu-stats"></div>
+  </div>
+</section>
+
+<section id="screen-select" class="screen hidden">
+  <h2 class="screen-title">اختر خصمك</h2>
+  <div id="opp-grid"></div>
+  <button class="btn" data-back>رجوع</button>
+</section>
+
+<section id="screen-intro" class="screen hidden">
+  <div class="intro-card">
+    <div class="intro-vs">النزال القادم</div>
+    <div class="intro-name" id="intro-name">الظل</div>
+    <div class="intro-style" id="intro-style"></div>
+    <div class="intro-record" id="intro-record"></div>
+    <div class="intro-stats" id="intro-stats"></div>
+    <button class="btn primary" id="btn-fight">ادخل الحلبة</button>
+    <button class="btn" data-back>رجوع</button>
+  </div>
+</section>
+
+<section id="screen-help" class="screen hidden">
+  <div class="panel">
+    <h2 class="screen-title">كيف تلعب</h2>
+    <ul class="help-list">
+      <li><b>الأزرار تحت:</b> كل زر يسوي شي واحد — لكمات وركلات يمين، حركة وصدّ يسار.</li>
+      <li><b>صدّ:</b> اضغط وخلّيك ضاغط. صدّ بآخر لحظة ضد ركلة الساق = <b>تشيك</b> يوجع المهاجم.</li>
+      <li><b>راوغ أو انحنِ بآخر لحظة</b> ثم اضرب بسرعة = <b>كونتر</b> بضرر مضاعف.</li>
+      <li><b>ركلة الساق</b> تضعف ساق الخصم: يبطأ ويعرج. وانتبه لساقك أنت.</li>
+      <li><b>دفعة القدم (تيب)</b> تبعد الخصم وتقطع هجومه. اللكمات ما توصل من بعيد.</li>
+      <li><b>ركلة الرأس</b> قوية جدًا بس بطيئة — إذا أخطأت تصير مكشوف.</li>
+      <li><b>الطاقة:</b> الضرب العشوائي يتعبك. كومبو مرتب (يسار، يمين، ركلة ساق) أسرع.</li>
+      <li>3 جولات × دقيقة. 3 سقوطات = ضربة قاضية. بدون قاضية؟ الحكام يقررون بالنقاط.</li>
+      <li class="dim">كيبورد: J/K لكمات · U ركلة ساق · I ركلة جسم · O ركلة رأس · L دفعة · A/D مراوغة · S انحناء · مسافة صدّ · P إيقاف</li>
+    </ul>
+    <button class="btn" data-back>رجوع</button>
+  </div>
+</section>
+
+<section id="screen-settings" class="screen hidden">
+  <div class="panel">
+    <h2 class="screen-title">الإعدادات</h2>
+    <label class="toggle-row"><span>الصوت (جمهور وضربات)</span>
+      <button class="toggle" id="tgl-sound" aria-pressed="false"><i></i></button></label>
+    <label class="toggle-row"><span>الاهتزاز عند الضربات</span>
+      <button class="toggle" id="tgl-vibration" aria-pressed="true"><i></i></button></label>
+    <button class="btn danger" id="btn-reset">مسح التقدم</button>
+    <button class="btn" data-back>رجوع</button>
+  </div>
+</section>
+
+<section id="screen-pause" class="screen hidden dim-bg">
+  <div class="panel">
+    <h2 class="screen-title">استراحة</h2>
+    <button class="btn primary" id="btn-resume">كمّل القتال</button>
+    <button class="btn" id="btn-restart">إعادة النزال</button>
+    <button class="btn" id="btn-quit">اخرج للقائمة</button>
+  </div>
+</section>
+
+<section id="screen-result" class="screen hidden dim-bg">
+  <div class="panel">
+    <div id="result-title">فوز!</div>
+    <div id="result-sub"></div>
+    <div id="result-stats"></div>
+    <button class="btn primary" id="btn-next">الخصم التالي</button>
+    <button class="btn" id="btn-rematch">إعادة النزال</button>
+    <button class="btn" id="btn-result-menu">القائمة</button>
+  </div>
+</section>
+
+<script src="vendor/three.min.js"></script>
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
